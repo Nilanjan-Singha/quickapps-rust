@@ -59,8 +59,14 @@ export function initTauriBridge(): void {
     setTopNotchVisible: (visible: boolean) => invoke('set_top_notch_visible', { visible }),
     setTopNotchAlwaysOnTop: (onTop: boolean) => invoke('set_top_notch_always_on_top', { onTop }),
     setTopNotchPinnedRight: async () => ({ success: true }),
-    centerResize: (width: number, height: number) => invoke('center_resize', { width, height }),
-    centerFullscreen: (fullscreen: boolean) => invoke('center_fullscreen', { fullscreen }),
+    centerResize: (req: any, heightArg?: number) => {
+      const width = typeof req === 'object' ? Number(req?.width || 840) : Number(req || 840);
+      const height = typeof req === 'object' ? Number(req?.height || 690) : Number(heightArg || 690);
+      return invoke('center_resize', { width, height });
+    },
+    centerFullscreen: (fullscreen?: boolean) => invoke('center_fullscreen', { fullscreen }),
+    readBinaryFile: (filePath: string) => invoke('read_binary_file', { filePath }),
+    utilityListFiles: (folder: string) => invoke('utility_list_files', { folder }),
 
     // Files, Apps & Links
     openExternal: async (url: string) => {

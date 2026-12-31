@@ -81,6 +81,42 @@ interface XedSidebarProps {
   onDropNewItem: (droppedData: { text: string; category?: ShortcutCategory }) => void;
 }
 
+class ExtensionErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset: () => void },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode; onReset: () => void }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3 text-zinc-200">
+          <div className="text-xs font-bold text-rose-400">Extension failed to load</div>
+          <div className="text-[11px] font-mono text-zinc-400 max-w-md break-words">
+            {this.state.error.message}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ error: null });
+              this.props.onReset();
+            }}
+            className="px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] font-semibold cursor-pointer"
+          >
+            Back to Extensions
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const XedSidebar: React.FC<XedSidebarProps> = ({
   shortcuts,
   settings,
@@ -478,7 +514,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
   return (
     <aside
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={isCentered || isNativeWindow ? undefined : handleMouseLeave}
+      onMouseLeave={isCentered ? undefined : handleMouseLeave}
       onDragOver={
         currentView === 'list'
           ? (e) => {
@@ -494,7 +530,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
       onDragLeave={currentView === 'list' ? () => setIsDropTarget(false) : undefined}
       onDrop={currentView === 'list' ? handleExternalDrop : undefined}
       style={{
-        transform: `${isOpen || isCentered ? 'translateX(0)' : hiddenTransform} ${
+        transform: `${isOpen || isCentered || isNativeWindow ? 'translateX(0)' : hiddenTransform} ${
           !isCentered && !isNativeWindow
             ? settings.panelAlignment === 'center'
               ? 'translateY(-50%)'
@@ -706,35 +742,37 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
                   )}
                 </button>
               )}
-            <Suspense
-              fallback={
-                <div className="flex-1 flex items-center justify-center text-xs text-slate-400 dark:text-white/50">
-                  Loading...
-                </div>
-              }
-            >
-              <ActiveExtensionComponent
-                onBack={() => {
-                  setPendingDropPayload(null);
-                  if (isCentered && activeExtensionId === 'woxlauncher') {
-                    window.close();
-                    return;
+            <ExtensionErrorBoundary onReset={() => setCurrentView('extensions')}>
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-slate-400 dark:text-white/50">
+                    Loading...
+                  </div>
+                }
+              >
+                <ActiveExtensionComponent
+                  onBack={() => {
+                    setPendingDropPayload(null);
+                    if (isCentered && activeExtensionId === 'woxlauncher') {
+                      window.close();
+                      return;
+                    }
+                    setCurrentView('extensions');
+                  }}
+                  isCentered={isCentered}
+                  onExpandToCenter={
+                    activeExtensionId && !isCentered && onOpenInCenter
+                      ? () => onOpenInCenter(activeExtensionId)
+                      : undefined
                   }
-                  setCurrentView('extensions');
-                }}
-                isCentered={isCentered}
-                onExpandToCenter={
-                  activeExtensionId && !isCentered && onOpenInCenter
-                    ? () => onOpenInCenter(activeExtensionId)
-                    : undefined
-                }
-                initialDroppedPayload={
-                  pendingDropPayload?.targetId === activeExtensionId
-                    ? pendingDropPayload.payload
-                    : null
-                }
-              />
-            </Suspense>
+                  initialDroppedPayload={
+                    pendingDropPayload?.targetId === activeExtensionId
+                      ? pendingDropPayload.payload
+                      : null
+                  }
+                />
+              </Suspense>
+            </ExtensionErrorBoundary>
           </div>
         ) : currentView === 'edit' && editingShortcut ? (
           /* VIEW 4: IN-PANEL EDIT SHORTCUT */

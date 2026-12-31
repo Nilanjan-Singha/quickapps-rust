@@ -961,7 +961,7 @@ export const TopEdgeNotch: React.FC<TopEdgeNotchProps> = ({
       void window.electronAPI.setTopNotchExpanded(isExpanded);
     }
     if (isElectronWindow && isExpanded) {
-      void setTopNotchBounds(notchDims.width + 44, notchDims.height + 56);
+      void setTopNotchBounds(notchDims.width + 48, notchDims.height + 72);
     }
   }, [isExpanded, isElectronWindow, notchDims]);
 
@@ -3533,7 +3533,13 @@ export const TopEdgeNotch: React.FC<TopEdgeNotchProps> = ({
   };
 
   return (
-    <div className="fixed top-0 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center pointer-events-none select-none">
+    <div
+      onMouseEnter={isExpanded ? handleMouseEnter : undefined}
+      onMouseLeave={isExpanded ? handleMouseLeave : undefined}
+      className={`fixed top-0 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center select-none ${
+        isExpanded ? 'pointer-events-auto pb-2' : 'pointer-events-none'
+      }`}
+    >
       <div className="flex items-start justify-center">
         {/* Outer Left Concave Top Ear */}
         <svg
@@ -3956,15 +3962,15 @@ export const TopEdgeNotch: React.FC<TopEdgeNotchProps> = ({
       {/* Floating Rounded Menubar Pill Beneath Main Notch */}
       <AnimatePresence>
         {isExpanded && (
-          <motion.div
-            initial={{ opacity: 0, y: -6, scale: 0.94 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.94 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            onMouseEnter={handleMouseEnter}
-            onMouseLeave={handleMouseLeave}
-            className="pointer-events-auto mt-2 px-2 py-1 rounded-full bg-[#050507]/95 border border-white/[0.12] flex items-center gap-1"
-          >
+          <div className="pt-2 pointer-events-auto flex justify-center">
+            <motion.div
+              initial={{ opacity: 0, y: -6, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.94 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              onMouseEnter={handleMouseEnter}
+              className="pointer-events-auto px-2 py-1 rounded-full bg-[#050507]/95 border border-white/[0.12] flex items-center gap-1"
+            >
             {activeSlides.map((slide, idx) => {
               const isActive = slideIndex === idx;
               const SlideIcon =
@@ -4007,7 +4013,8 @@ export const TopEdgeNotch: React.FC<TopEdgeNotchProps> = ({
                 </button>
               );
             })}
-          </motion.div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
     </div>

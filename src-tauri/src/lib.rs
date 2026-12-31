@@ -112,8 +112,9 @@ fn toggle_window(app: AppHandle, show: Option<bool>) -> Result<(), String> {
         if should_show {
             let state = app.state::<Arc<AppState>>();
             let side = state.edge_position.lock().unwrap().clone();
-            position_edge_window(&edge, &side, 440);
+            position_edge_window(&edge, &side, 290);
             let _ = edge.show();
+            let _ = edge.emit("edgedrop:edge-hover", true);
         } else {
             let _ = edge.hide();
         }
@@ -160,9 +161,10 @@ fn set_window_presentation(
         if let Some(edge) = app.get_webview_window("edge") {
             let state = app.state::<Arc<AppState>>();
             let side = state.edge_position.lock().unwrap().clone();
-            position_edge_window(&edge, &side, 440);
+            position_edge_window(&edge, &side, 290);
             let _ = edge.show();
             let _ = edge.set_focus();
+            let _ = edge.emit("edgedrop:edge-hover", true);
         }
     }
     Ok(())
@@ -178,11 +180,37 @@ fn center_resize(app: AppHandle, width: u32, height: u32) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn center_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
+fn center_fullscreen(app: AppHandle, fullscreen: Option<bool>) -> Result<bool, String> {
     if let Some(center) = app.get_webview_window("center") {
-        let _ = center.set_fullscreen(fullscreen);
+        let current = center.is_fullscreen().unwrap_or(false);
+        let next = fullscreen.unwrap_or(!current);
+        let _ = center.set_fullscreen(next);
+        return Ok(next);
     }
-    Ok(())
+    Ok(false)
+}
+
+#[tauri::command]
+fn read_binary_file(file_path: String) -> Result<Vec<u8>, String> {
+    fs::read(&file_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn utility_list_files(folder: String) -> Vec<Value> {
+    let mut files = Vec::new();
+    if let Ok(entries) = fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                files.push(json!({
+                    "name": entry.file_name().to_string_lossy(),
+                    "path": entry.path().to_string_lossy(),
+                    "isDirectory": meta.is_dir(),
+                    "size": meta.len(),
+                }));
+            }
+        }
+    }
+    files
 }
 
 #[tauri::command]
@@ -236,7 +264,7 @@ fn set_dock_layout(app: AppHandle, position: String) -> Result<(), String> {
     let state = app.state::<Arc<AppState>>();
     *state.edge_position.lock().unwrap() = position.clone();
     if let Some(edge) = app.get_webview_window("edge") {
-        position_edge_window(&edge, &position, 440);
+        position_edge_window(&edge, &position, 290);
     }
     Ok(())
 }
@@ -684,8 +712,38 @@ pub fn run() {
                 let _ = notch.show();
             }
             if let Some(edge) = app.get_webview_window("edge") {
-                position_edge_window(&edge, "right", 440);
+                position_edge_window(&edge, "right", 290);
             }
+
+            // Screen-edge cursor hover sensor for Edge Dock
+            let handle_for_edge = app.handle().clone();
+            let state_for_edge = shared.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(140));
+                    if let Ok(cursor) = handle_for_edge.cursor_position() {
+                        if let Some(edge) = handle_for_edge.get_webview_window("edge") {
+                            if let Ok(Some(mon)) = edge.primary_monitor() {
+                                let work = mon.work_area();
+                                let side = state_for_edge.edge_position.lock().unwrap().clone();
+                                let in_y = cursor.y >= work.position.y as f64
+                                    && cursor.y <= (work.position.y + work.size.height as i32) as f64;
+                                let at_edge = if side == "left" {
+                                    cursor.x <= (work.position.x + 5) as f64
+                                } else {
+                                    cursor.x >= (work.position.x + work.size.width as i32 - 5) as f64
+                                };
+                                let is_vis = edge.is_visible().unwrap_or(false);
+                                if in_y && at_edge && !is_vis {
+                                    position_edge_window(&edge, &side, 290);
+                                    let _ = edge.show();
+                                    let _ = edge.emit("edgedrop:edge-hover", true);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
 
             // System Tray
             let open_center = MenuItem::with_id(app, "open_center", "Open Center Dock", true, None::<&str>)?;
@@ -786,6 +844,8 @@ pub fn run() {
             set_dock_layout,
             center_resize,
             center_fullscreen,
+            read_binary_file,
+            utility_list_files,
             tasks_broadcast,
             open_external_link,
             reveal_in_explorer,
