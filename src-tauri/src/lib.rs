@@ -714,6 +714,19 @@ pub fn run() {
             if let Some(edge) = app.get_webview_window("edge") {
                 position_edge_window(&edge, "right", 290);
             }
+            if let Some(center) = app.get_webview_window("center") {
+                let _ = center.set_size(LogicalSize::new(840.0, 690.0));
+                let _ = center.center();
+                let _ = center.show();
+                let _ = center.set_focus();
+                let center_clone = center.clone();
+                center.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = center_clone.hide();
+                    }
+                });
+            }
 
             // Screen-edge cursor hover sensor for Edge Dock
             let handle_for_edge = app.handle().clone();
@@ -756,7 +769,7 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            tray_builder
+            if let Err(e) = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_center" => {
                         let _ = set_window_presentation(app.clone(), "center".to_string(), None);
@@ -792,7 +805,10 @@ pub fn run() {
                         let _ = set_window_presentation(tray.app_handle().clone(), "center".to_string(), None);
                     }
                 })
-                .build(app)?;
+                .build(app)
+            {
+                eprintln!("Tray init warning: {}", e);
+            }
 
             // Background Clipboard Watcher
             let handle_for_cb = app.handle().clone();
