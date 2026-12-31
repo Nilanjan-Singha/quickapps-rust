@@ -328,41 +328,51 @@ export const MoodDropExtension: React.FC<ExtensionComponentProps> = ({
           ))}
         </div>
 
-        {/* Lightbox Preview */}
+        {/* Fullscreen Expand / Modal Lightbox Preview */}
         {previewItem && (
-          <div className="p-2.5 rounded-2xl bg-white/95 dark:bg-zinc-900/95 border border-black/10 dark:border-white/15 space-y-2 shadow-md">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-slate-800 dark:text-zinc-100 truncate">
+          <div className="fixed inset-0 z-50 flex flex-col bg-slate-50/98 dark:bg-[#0b0c10]/98 backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#111216] shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/10 font-semibold cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{isCentered ? 'Back to MoodDrop' : 'Close'}</span>
+              </button>
+              <span className="font-semibold text-xs text-slate-800 dark:text-zinc-100 truncate">
                 {previewItem.label}
               </span>
               <button
                 type="button"
                 onClick={() => setPreviewItem(null)}
-                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            {previewItem.type === 'image' && (
-              <img
-                src={previewItem.value}
-                alt={previewItem.label}
-                className="w-full max-h-44 object-contain rounded-xl bg-black/5 dark:bg-white/5"
-              />
-            )}
-            {previewItem.type === 'color' && (
-              <div
-                className="w-full h-20 rounded-xl border border-black/10 dark:border-white/10 flex items-center justify-center font-mono font-bold text-white shadow-inner"
-                style={{ backgroundColor: previewItem.value }}
-              >
-                {previewItem.value}
-              </div>
-            )}
-            {previewItem.type === 'note' && (
-              <p className="text-xs text-slate-700 dark:text-zinc-200 leading-relaxed">
-                {previewItem.value}
-              </p>
-            )}
+            <div className="flex-1 overflow-auto p-6 flex items-center justify-center">
+              {previewItem.type === 'image' && (
+                <img
+                  src={previewItem.value}
+                  alt={previewItem.label}
+                  className="max-w-full max-h-full object-contain rounded-2xl shadow-2xl border border-slate-200 dark:border-white/10"
+                />
+              )}
+              {previewItem.type === 'color' && (
+                <div
+                  className="w-full max-w-md h-56 rounded-3xl border border-black/10 dark:border-white/10 flex items-center justify-center font-mono text-xl font-bold text-white shadow-2xl"
+                  style={{ backgroundColor: previewItem.value }}
+                >
+                  {previewItem.value}
+                </div>
+              )}
+              {previewItem.type === 'note' && (
+                <div className="max-w-xl p-6 rounded-2xl bg-white dark:bg-[#14151a] border border-slate-200 dark:border-white/10 text-sm text-slate-800 dark:text-zinc-100 leading-relaxed shadow-xl">
+                  {previewItem.value}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

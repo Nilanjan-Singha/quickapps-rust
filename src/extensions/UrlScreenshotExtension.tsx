@@ -11,12 +11,17 @@ import {
   ArrowRight,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
+  ExternalLink,
+  Maximize2,
 } from 'lucide-react';
 import { ExtensionComponentProps } from './types';
 import { ScreenshotProviderMode } from '../types';
 import {
   captureWebsiteScreenshot,
   DEFAULT_SCREENSHOT_ENV,
+  openExternalLink,
   playHapticSound,
   revealInExplorer,
   saveBinaryFile,
@@ -53,6 +58,8 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
 
 export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
   onBack,
+  isCentered,
+  onExpandToCenter,
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [fullPage, setFullPage] = useState(false);
@@ -62,6 +69,8 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [lastSavedPath, setLastSavedPath] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [zoomItem, setZoomItem] = useState<ScreenshotHistoryItem | null>(null);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
 
   const [envConfig, setEnvConfig] = useState<EnvConfigState>(() => {
     try {
@@ -102,7 +111,7 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 6)));
+      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 12)));
     } catch {
       // ignore
     }
@@ -145,13 +154,9 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
           failover: Boolean(res.failoverTriggered),
           createdAt: Date.now(),
         };
-        setHistory((prev) => [entry, ...prev].slice(0, 6));
+        setHistory((prev) => [entry, ...prev].slice(0, 12));
         playHapticSound('launch');
-        flashStatus(
-          res.failoverTriggered
-            ? `Captured via ${entry.provider === 'screenshotbase' ? 'ScreenshotBase' : 'ScreenshotScout'} (Failover)`
-            : `Captured via ${entry.provider === 'screenshotbase' ? 'ScreenshotBase' : 'ScreenshotScout'}`
-        );
+        flashStatus('Screenshot captured');
       } else {
         setErrorMsg(res.error || 'Screenshot capture failed');
       }
@@ -190,45 +195,157 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
     }
   };
 
+  const handleDeleteShot = (id: string) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+    if (zoomItem?.id === id) setZoomItem(null);
+    playHapticSound('click');
+  };
+
+  // Full Center Dock Expand / Zoom View OR Edge Side-Modal Overlay
+  if (zoomItem) {
+    return (
+      <div className="flex flex-col h-full overflow-hidden text-xs select-none bg-slate-50 dark:bg-[#0b0c10]">
+        {/* Top Zoom Bar */}
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#111216] shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setZoomItem(null);
+              setZoomLevel(1);
+              playHapticSound('click');
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 -ml-1 rounded-full text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/10 font-semibold cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{isCentered ? 'Back to Gallery' : 'Close'}</span>
+          </button>
+
+          <span className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 truncate max-w-[260px]">
+            {zoomItem.url.replace(/^https?:\/\//i, '')}
+          </span>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              title="Zoom out"
+              onClick={() => setZoomLevel((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+              className="p-1.5 rounded-lg bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomLevel(1)}
+              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/10 text-[10px] font-mono font-semibold text-slate-700 dark:text-zinc-200 cursor-pointer"
+            >
+              {Math.round(zoomLevel * 100)}%
+            </button>
+            <button
+              type="button"
+              title="Zoom in"
+              onClick={() => setZoomLevel((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+              className="p-1.5 rounded-lg bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            {!isCentered && onExpandToCenter && (
+              <button
+                type="button"
+                title="Open in Center Dock"
+                onClick={onExpandToCenter}
+                className="p-1.5 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-black cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Zoom Canvas */}
+        <div className="flex-1 overflow-auto p-4 flex items-center justify-center custom-scrollbar">
+          <img
+            src={zoomItem.dataUrl}
+            alt={zoomItem.url}
+            style={{
+              transform: `scale(${zoomLevel})`,
+              transformOrigin: 'center center',
+            }}
+            className="max-w-full max-h-full object-contain rounded-xl shadow-xl border border-slate-200 dark:border-white/10 transition-transform duration-150"
+          />
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#111216] shrink-0">
+          <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400">
+            {zoomItem.provider === 'screenshotscout' ? 'ScreenshotScout' : 'ScreenshotBase'}
+            {zoomItem.failover ? ' · Failover' : ''}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void openExternalLink(zoomItem.url)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200 text-[10px] font-semibold cursor-pointer"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>Visit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyShot(zoomItem)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-zinc-200 text-[10px] font-semibold cursor-pointer"
+            >
+              {copiedId === zoomItem.id ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedId === zoomItem.id ? 'Copied' : 'Copy'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveShot(zoomItem)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-900 text-white dark:bg-white dark:text-black text-[10px] font-semibold cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              <span>Save PNG</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full overflow-hidden text-xs select-none">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0 whitespace-nowrap">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-white/[0.08] shrink-0">
         <button
           type="button"
           onClick={onBack}
           title="Back to Extensions"
-          className="inline-flex min-w-0 items-center gap-1.5 px-2 py-1 -ml-1 rounded-lg text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          className="inline-flex min-w-0 items-center gap-1.5 px-2.5 py-1 -ml-1 rounded-full text-slate-700 dark:text-zinc-200 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4 shrink-0" />
-          <span className="font-semibold text-xs truncate">urlscreenshot</span>
+          <span className="font-semibold text-xs truncate">URL Screenshot</span>
+          {history.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/10 text-[9px] font-mono text-slate-600 dark:text-zinc-300">
+              {history.length}
+            </span>
+          )}
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {/* Env Configure Button with Minimal Hover Tooltip */}
-          <div className="relative group z-20">
-            <button
-              type="button"
-              onClick={() => {
-                setShowEnvConfig((v) => !v);
-                playHapticSound('click');
-              }}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                showEnvConfig
-                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-            </button>
-            {/* Minimal Floating Tooltip */}
-            <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-8 w-52 p-2 rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[10px] leading-snug shadow-lg z-50">
-              <div className="font-semibold">Dual API Failover</div>
-              <div className="opacity-80 mt-0.5">
-                Captures via ScreenshotScout (HMAC/Bearer) & auto-switches to ScreenshotBase if rate/quota limit is hit.
-              </div>
-            </div>
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            title="API & Failover Settings"
+            onClick={() => {
+              setShowEnvConfig((v) => !v);
+              playHapticSound('click');
+            }}
+            className={`p-1.5 rounded-full border transition-colors cursor-pointer ${
+              showEnvConfig
+                ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
+                : 'bg-slate-100 dark:bg-[#14151a] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-zinc-300'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
 
           {history.length > 0 && (
             <button
@@ -239,7 +356,7 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
                 setLastSavedPath(null);
                 playHapticSound('click');
               }}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-full bg-slate-100 dark:bg-[#14151a] border border-slate-200 dark:border-white/[0.08] text-slate-500 hover:text-rose-500 transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -248,28 +365,27 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3">
         {/* Env / API Configuration Drawer */}
         {showEnvConfig && (
-          <div className="p-2.5 rounded-xl bg-white/80 dark:bg-zinc-900/70 border border-black/[0.06] dark:border-white/[0.08] space-y-2">
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#14151a] border border-slate-200 dark:border-white/[0.08] space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold text-slate-600 dark:text-zinc-300">
-                API & .env Configuration
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">
+                Provider Failover Config
               </span>
               <button
                 type="button"
                 onClick={() => setShowEnvConfig(false)}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                className="text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Provider Priority Selector */}
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-zinc-800/80">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-black/40">
               {(
                 [
-                  { id: 'auto', label: 'Auto Switch' },
+                  { id: 'auto', label: 'Auto' },
                   { id: 'scout', label: 'Scout 1st' },
                   { id: 'base', label: 'Base 1st' },
                 ] as const
@@ -281,10 +397,10 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
                     setEnvConfig((prev) => ({ ...prev, providerMode: opt.id }));
                     playHapticSound('click');
                   }}
-                  className={`py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                  className={`py-1 rounded-lg text-[10px] font-semibold transition-all cursor-pointer ${
                     envConfig.providerMode === opt.id
-                      ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-zinc-400'
+                      ? 'bg-white dark:bg-[#1c1d24] text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-zinc-400'
                   }`}
                 >
                   {opt.label}
@@ -292,96 +408,72 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
               ))}
             </div>
 
-            <div className="space-y-1.5">
-              <div className="space-y-0.5">
-                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
-                  SCREENSHOTSCOUT_ACCESS_KEY
-                </label>
-                <input
-                  type="password"
-                  value={envConfig.scoutAccessKey}
-                  onChange={(e) =>
-                    setEnvConfig((prev) => ({ ...prev, scoutAccessKey: e.target.value }))
-                  }
-                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-0.5">
-                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
-                  SCREENSHOTSCOUT_SECRET_KEY
-                </label>
-                <input
-                  type="password"
-                  value={envConfig.scoutSecretKey}
-                  onChange={(e) =>
-                    setEnvConfig((prev) => ({ ...prev, scoutSecretKey: e.target.value }))
-                  }
-                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-0.5">
-                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
-                  SCREENSHOTBASE_API_KEY
-                </label>
-                <input
-                  type="password"
-                  value={envConfig.baseApiKey}
-                  onChange={(e) =>
-                    setEnvConfig((prev) => ({ ...prev, baseApiKey: e.target.value }))
-                  }
-                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
-                />
-              </div>
+            <div className={isCentered ? 'grid grid-cols-3 gap-2' : 'space-y-1.5'}>
+              <input
+                type="password"
+                placeholder="Scout Access Key"
+                value={envConfig.scoutAccessKey}
+                onChange={(e) => setEnvConfig((prev) => ({ ...prev, scoutAccessKey: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1c1d24] border border-slate-200 dark:border-white/[0.08] text-[10px] font-mono text-slate-900 dark:text-zinc-200 focus:outline-none"
+              />
+              <input
+                type="password"
+                placeholder="Scout Secret Key"
+                value={envConfig.scoutSecretKey}
+                onChange={(e) => setEnvConfig((prev) => ({ ...prev, scoutSecretKey: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1c1d24] border border-slate-200 dark:border-white/[0.08] text-[10px] font-mono text-slate-900 dark:text-zinc-200 focus:outline-none"
+              />
+              <input
+                type="password"
+                placeholder="Base API Key"
+                value={envConfig.baseApiKey}
+                onChange={(e) => setEnvConfig((prev) => ({ ...prev, baseApiKey: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#1c1d24] border border-slate-200 dark:border-white/[0.08] text-[10px] font-mono text-slate-900 dark:text-zinc-200 focus:outline-none"
+              />
             </div>
           </div>
         )}
 
         {/* URL Capture Input Form */}
         <form onSubmit={handleCapture} className="space-y-2">
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://example.com"
-              className="flex-1 px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-zinc-900/80 border border-black/[0.08] dark:border-white/[0.1] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!urlInput.trim() || isCapturing}
-              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
-            >
-              <span>{isCapturing ? '...' : 'Snap'}</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          {/* Viewport vs Full Page Toggle */}
-          <div className="flex items-center justify-between px-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
-            <span>
-              Mode: {envConfig.providerMode === 'base' ? 'Base → Scout' : 'Scout → Base'}
-            </span>
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Globe className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="https://example.com"
+                className="w-full pl-9 pr-3 py-2 rounded-full bg-slate-100 dark:bg-[#14151a] border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60"
+              />
+            </div>
             <button
               type="button"
               onClick={() => {
                 setFullPage((v) => !v);
                 playHapticSound('click');
               }}
-              className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+              className={`px-3 py-2 rounded-full text-[10px] font-semibold border transition-colors cursor-pointer shrink-0 ${
                 fullPage
-                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                  : 'bg-slate-100 dark:bg-zinc-900/80 text-slate-500 dark:text-zinc-400'
+                  ? 'bg-violet-600 text-white border-violet-600'
+                  : 'bg-slate-100 dark:bg-[#14151a] border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-zinc-300'
               }`}
             >
-              {fullPage ? 'Full Page: ON' : 'Viewport Only'}
+              {fullPage ? 'Full Page' : 'Viewport'}
+            </button>
+            <button
+              type="submit"
+              disabled={!urlInput.trim() || isCapturing}
+              className="px-4 py-2 rounded-full bg-slate-900 text-white dark:bg-white dark:text-black font-semibold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              <span>{isCapturing ? 'Snapping...' : 'Snap'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
         </form>
 
         {statusMsg && (
-          <div className="flex items-center justify-between gap-1.5 p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
             <div className="flex items-center gap-1.5 truncate">
               <Check className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{statusMsg}</span>
@@ -390,7 +482,7 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
               <button
                 type="button"
                 onClick={() => void revealInExplorer(lastSavedPath)}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 font-semibold shrink-0 cursor-pointer"
+                className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 font-semibold shrink-0 cursor-pointer"
               >
                 <FolderOpen className="w-3 h-3" />
                 <span>Reveal</span>
@@ -400,50 +492,80 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
         )}
 
         {errorMsg && (
-          <div className="flex items-center gap-1.5 p-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[10px] font-medium">
+          <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[10px] font-medium">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{errorMsg}</span>
           </div>
         )}
 
-        {/* Captured Screenshots Feed */}
+        {/* Captured Screenshots Grid Gallery */}
         {history.length === 0 ? (
-          <div className="py-10 text-center space-y-1.5">
-            <Globe className="w-6 h-6 mx-auto text-slate-400 dark:text-zinc-600 stroke-[1.5]" />
-            <div className="text-[11px] font-medium text-slate-400 dark:text-zinc-500">
-              Enter a URL to capture screenshot
+          <div className="py-14 text-center space-y-2 rounded-2xl border border-dashed border-slate-200 dark:border-white/[0.1]">
+            <Globe className="w-7 h-7 mx-auto text-slate-400 dark:text-zinc-600 stroke-[1.5]" />
+            <div className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+              Enter any URL above to capture a snapshot
+            </div>
+            <div className="text-[10px] text-slate-400 dark:text-zinc-500">
+              Click any card to expand & zoom
             </div>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className={isCentered ? 'grid grid-cols-2 lg:grid-cols-3 gap-3' : 'grid grid-cols-1 gap-2.5'}>
             {history.map((item) => (
               <div
                 key={item.id}
-                className="rounded-xl overflow-hidden bg-white/80 dark:bg-zinc-900/70 border border-black/[0.06] dark:border-white/[0.08] space-y-1.5 p-2"
+                className="group rounded-2xl overflow-hidden bg-white dark:bg-[#14151a] border border-slate-200 dark:border-white/[0.08] hover:border-violet-500/40 shadow-xs transition-all flex flex-col"
               >
-                <div className="relative rounded-lg overflow-hidden bg-slate-100 dark:bg-zinc-800 aspect-video border border-black/[0.04] dark:border-white/[0.06]">
+                {/* Thumbnail with click-to-zoom */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoomItem(item);
+                    setZoomLevel(1);
+                    playHapticSound('click');
+                  }}
+                  className="relative aspect-video w-full overflow-hidden bg-slate-100 dark:bg-zinc-900 cursor-zoom-in"
+                >
                   <img
                     src={item.dataUrl}
                     alt={item.url}
-                    className="w-full h-full object-cover object-top"
+                    className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-200"
                   />
-                  <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
+                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
+                    <span className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold backdrop-blur-sm">
+                      <ZoomIn className="w-3 h-3" />
+                      Expand
+                    </span>
+                  </div>
+                  <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/70 text-white text-[9px] font-mono backdrop-blur-sm">
                     {item.provider === 'screenshotscout' ? 'Scout' : 'Base'}
-                    {item.failover ? ' (Failover)' : ''}
                   </span>
-                </div>
+                </button>
 
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <span className="text-[10px] font-medium text-slate-700 dark:text-zinc-300 truncate">
+                {/* Card Footer */}
+                <div className="flex items-center justify-between gap-2 px-3 py-2">
+                  <span className="text-[11px] font-medium text-slate-800 dark:text-zinc-200 truncate">
                     {item.url.replace(/^https?:\/\//i, '')}
                   </span>
 
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
+                      title="Expand & Zoom"
+                      onClick={() => {
+                        setZoomItem(item);
+                        setZoomLevel(1);
+                        playHapticSound('click');
+                      }}
+                      className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       title="Copy screenshot"
                       onClick={() => void handleCopyShot(item)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       {copiedId === item.id ? (
                         <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -455,9 +577,17 @@ export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
                       type="button"
                       title="Save PNG"
                       onClick={() => void handleSaveShot(item)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete"
+                      onClick={() => handleDeleteShot(item.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>

@@ -358,3 +358,41 @@ html, body, #root {
 .qa-centered-ext > div > div:first-child > div:first-child > div:has(svg) {
   display: none;
 }
+
+/* Global Light Mode Readability Guard (keeps dark surfaces inside TopNotch untouched) */
+html.light aside {
+  color: #0f172a;
+}
+
+html.light aside .ed-card {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+html.light aside [class*="bg-[#141414]"],
+html.light aside [class*="bg-[#121316]"],
+html.light aside [class*="bg-[#111216]"],
+html.light aside [class*="bg-[#18191f]"],
+html.light aside [class*="bg-[#1c1c1c]"] {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html.light aside [class*="border-white/"] {
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+html.light aside [class*="text-white/"] {
+  color: rgba(15, 23, 42, 0.78) !important;
+}
+
+html.light aside [class*="text-zinc-300"],
+html.light aside [class*="text-zinc-400"],
+html.light aside [class*="text-zinc-500"] {
+  color: #475569 !important;
+}
+
+html.light aside button[class*="bg-white/"],
+html.light aside input[class*="bg-white/"] {
+  color: #0f172a;
+}

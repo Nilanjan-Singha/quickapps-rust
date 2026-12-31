@@ -195,7 +195,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
 
   const handleOpenExtension = useCallback(
     (id: ExtensionId) => {
-      if ((id === 'quickwhiteboard' || id === 'woxlauncher') && presentation !== 'center' && onOpenInCenter) {
+      if (id === 'quickwhiteboard' && presentation !== 'center' && onOpenInCenter) {
         onOpenInCenter(id);
         return;
       }
@@ -208,7 +208,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
   const handleDropToExtension = useCallback(
     (id: ExtensionId, payload: ExtensionDropPayload) => {
       setPendingDropPayload({ targetId: id, payload });
-      if ((id === 'quickwhiteboard' || id === 'woxlauncher') && presentation !== 'center' && onOpenInCenter) {
+      if (id === 'quickwhiteboard' && presentation !== 'center' && onOpenInCenter) {
         onOpenInCenter(id);
         return;
       }
@@ -594,7 +594,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
       )}
 
       {/* Top Draggable Strip for Center Window & All Centered Extensions */}
-      {isCentered && activeExtensionId !== 'woxlauncher' && (
+      {isCentered && (
         <div
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
           title="Drag to reposition window"
@@ -637,7 +637,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
         }`}
       >
         {/* Top Draggable Strip for Center Window & All Centered Extensions */}
-        {isCentered && activeExtensionId !== 'woxlauncher' && (
+        {isCentered && (
           <div
             style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
             title="Drag to reposition window"
@@ -721,7 +721,6 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
           <div
             className={`relative flex-1 flex flex-col min-h-0 overflow-hidden ${
               isCentered &&
-              activeExtensionId !== 'woxlauncher' &&
               activeExtensionId !== 'quickwhiteboard' &&
               activeExtensionId !== 'screenshot' &&
               activeExtensionId !== 'screenrecorder'
@@ -730,7 +729,6 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
             }`}
           >
             {isCentered &&
-              activeExtensionId !== 'woxlauncher' &&
               activeExtensionId !== 'quickwhiteboard' &&
               activeExtensionId !== 'screenshot' &&
               activeExtensionId !== 'screenrecorder' && (
@@ -763,10 +761,6 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
                 <ActiveExtensionComponent
                   onBack={() => {
                     setPendingDropPayload(null);
-                    if (isCentered && activeExtensionId === 'woxlauncher') {
-                      window.close();
-                      return;
-                    }
                     setCurrentView('extensions');
                   }}
                   isCentered={isCentered}
@@ -1257,7 +1251,6 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
           !(
             currentView === 'extension-active' &&
             (activeExtensionId === 'quickmusic' ||
-              activeExtensionId === 'woxlauncher' ||
               activeExtensionId === 'quickwhiteboard' ||
               activeExtensionId === 'screenshot')
           ) && (

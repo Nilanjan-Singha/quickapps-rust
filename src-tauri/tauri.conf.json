@@ -41,6 +41,20 @@
         "visible": true
       },
       {
+        "label": "edgebar",
+        "title": "quickapps-edgebar",
+        "url": "index.html?windowMode=edgebar",
+        "width": 16,
+        "height": 140,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": true
+      },
+      {
         "label": "topnotch",
         "title": "quickapps-notch",
         "url": "index.html?windowMode=topnotch",

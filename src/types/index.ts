@@ -46,7 +46,6 @@ export type ExtensionId =
   | 'quickwhiteboard'
   | 'screenrecorder'
   | 'reminders'
-  | 'woxlauncher'
   | 'meetings';
 
 export type MailProvider = 'google' | 'microsoft' | 'proton';

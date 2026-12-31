@@ -99,7 +99,6 @@ export const EXTENSION_COMPONENTS: Record<
   quickwhiteboard: lazy(() => import('./QuickWhiteboardExtension')),
   screenrecorder: lazy(() => import('./ScreenRecorderExtension')),
   reminders: lazy(() => import('./RemindersExtension')),
-  woxlauncher: lazy(() => import('./WoxLauncherExtension')),
   meetings: lazy(() => import('./MeetingsExtension')),
 };
 
@@ -224,7 +223,6 @@ export const EXTENSIONS_CATALOG: ExtensionMeta[] = [
   { id: 'quickwhiteboard', title: 'QuickWhiteboard', shortTitle: 'Whiteboard', accentColor: 'text-indigo-400' },
   { id: 'screenrecorder', title: 'ScreenRecorder', shortTitle: 'Record', accentColor: 'text-rose-400' },
   { id: 'reminders', title: 'Reminders', shortTitle: 'Reminders', accentColor: 'text-amber-400' },
-  { id: 'woxlauncher', title: 'QuickLauncher', shortTitle: 'Launcher', accentColor: 'text-amber-400' },
   { id: 'meetings', title: 'Meeting Radar', shortTitle: 'Meetings', accentColor: 'text-emerald-400' },
 ];
 
@@ -323,8 +321,6 @@ export const ExtensionIcon: React.FC<{
       return <Video className={className} />;
     case 'reminders':
       return <BellRing className={className} />;
-    case 'woxlauncher':
-      return <Search className={className} />;
     case 'meetings':
       return <CalendarDays className={className} />;
   }

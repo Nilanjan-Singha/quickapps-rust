@@ -68,8 +68,12 @@ export default function App() {
     new URLSearchParams(window.location.search).get('windowMode') === 'quickterminal';
   const isTopNotchMode =
     new URLSearchParams(window.location.search).get('windowMode') === 'topnotch';
+  const isEdgeBarMode =
+    new URLSearchParams(window.location.search).get('windowMode') === 'edgebar';
+  const isMainDockWindow = !isQuickTerminalMode && !isTopNotchMode && !isEdgeBarMode;
   const isCenterPreview = new URLSearchParams(window.location.search).get('presentation') === 'center';
   const isCenterWindow = isCenterPreview && windowPresentation === 'center';
+  const didMountToggleRef = useRef(false);
 
   const showToast = useCallback(
     (toast: LaunchResult, duration = 2200) => {
@@ -91,13 +95,15 @@ export default function App() {
     setSoundEffectsEnabled(settings.soundEffects);
   }, [settings.soundEffects]);
 
-  // Background prefetch & cache all shortcut logos
+  // Background prefetch & cache all shortcut logos (Center Dock only to avoid redundant startup work)
   useEffect(() => {
+    if (!isMainDockWindow || !isCenterPreview) return;
     prefetchShortcutLogos(shortcuts);
-  }, [shortcuts]);
+  }, [isMainDockWindow, isCenterPreview, shortcuts]);
 
   // Debounced persist shortcuts
   useEffect(() => {
+    if (!isMainDockWindow) return;
     const timer = setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_SHORTCUTS_KEY, JSON.stringify(shortcuts));
@@ -109,10 +115,11 @@ export default function App() {
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [shortcuts, isElectron]);
+  }, [isMainDockWindow, shortcuts, isElectron]);
 
   // Debounced persist settings
   useEffect(() => {
+    if (!isMainDockWindow) return;
     const timer = setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
@@ -124,7 +131,7 @@ export default function App() {
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [settings, isElectron]);
+  }, [isMainDockWindow, settings, isElectron]);
 
   // Sync settings and shortcuts across Edge Dock and Central Dock windows via localStorage storage events
   useEffect(() => {
@@ -149,25 +156,25 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
-  // Update dock layout ONLY when layout geometry actually changes
+  // Update dock layout ONLY from Center Dock window when geometry actually changes
   useEffect(() => {
-    if (isElectron && window.electronAPI) {
+    if (isElectron && isMainDockWindow && isCenterPreview && window.electronAPI) {
       void window.electronAPI.setDockLayout(
         settings.position,
         settings.panelSize,
         settings.panelAlignment
       );
     }
-  }, [isElectron, settings.position, settings.panelSize, settings.panelAlignment]);
+  }, [isElectron, isMainDockWindow, isCenterPreview, settings.position, settings.panelSize, settings.panelAlignment]);
 
   // Sync global shortcut in Electron when changed
   useEffect(() => {
-    if (!isElectron || !window.electronAPI || !settings.globalShortcut?.trim()) return;
+    if (!isElectron || !isMainDockWindow || !window.electronAPI || !settings.globalShortcut?.trim()) return;
     const timer = setTimeout(() => {
       void window.electronAPI?.registerGlobalShortcut(settings.globalShortcut.trim());
     }, 300);
     return () => clearTimeout(timer);
-  }, [isElectron, settings.globalShortcut]);
+  }, [isElectron, isMainDockWindow, settings.globalShortcut]);
 
   // Synchronize HTML theme
   useEffect(() => {
@@ -223,12 +230,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isElectron, isSidebarOpen, shortcuts, settings.soundEffects]);
 
-  // Keep the native window bounds in sync with the renderer's open state.
+  // Keep the native edge window bounds in sync ONLY from the Edge Dock window
   useEffect(() => {
-    if (isElectron && !isCenterPreview && window.electronAPI) {
-      void window.electronAPI.toggleWindow(isSidebarOpen);
+    if (!isElectron || !isMainDockWindow || isCenterPreview || !window.electronAPI) return;
+    if (!didMountToggleRef.current) {
+      didMountToggleRef.current = true;
+      return;
     }
-  }, [isElectron, isCenterPreview, isSidebarOpen]);
+    void window.electronAPI.toggleWindow(isSidebarOpen);
+  }, [isElectron, isMainDockWindow, isCenterPreview, isSidebarOpen]);
 
   // Electron IPC listeners
   useEffect(() => {
@@ -507,6 +517,33 @@ export default function App() {
     return (
       <div className="w-screen h-screen p-1 bg-transparent overflow-hidden">
         <QuickTerminalWindow />
+      </div>
+    );
+  }
+
+  if (isEdgeBarMode) {
+    const isRight = settings.position !== 'left';
+    return (
+      <div
+        className={`w-screen h-screen bg-transparent overflow-hidden flex items-center ${
+          isRight ? 'justify-end pr-0.5' : 'justify-start pl-0.5'
+        }`}
+        onMouseEnter={() => {
+          void window.electronAPI?.toggleWindow?.(true);
+        }}
+        onClick={() => {
+          void window.electronAPI?.toggleWindow?.(true);
+        }}
+        title="Hover to open QuickApps Edge Dock"
+      >
+        <div
+          className={`group relative h-28 w-[6px] hover:w-[10px] rounded-full transition-all duration-150 cursor-pointer overflow-hidden shadow-[0_0_12px_rgba(139,92,246,0.5)] border border-black/20 dark:border-white/30 bg-slate-900/75 dark:bg-zinc-900/80 ${
+            isRight ? 'rounded-r-none rounded-l-full' : 'rounded-l-none rounded-r-full'
+          }`}
+        >
+          <div className="absolute inset-0 bg-gradient-to-b from-indigo-500/85 via-violet-400/85 to-sky-400/85 opacity-80 group-hover:opacity-100" />
+          <div className="absolute inset-x-0 -inset-y-full bg-gradient-to-b from-transparent via-white/90 to-transparent ed-edge-wave-indicator" />
+        </div>
       </div>
     );
   }

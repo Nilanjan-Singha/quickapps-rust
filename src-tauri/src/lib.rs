@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{Disks, System};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,17 +118,6 @@ extern "system" {
 #[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
-    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32) -> isize;
-    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32, dw_new_long: isize) -> isize;
-    fn SetWindowPos(
-        hwnd: *mut std::ffi::c_void,
-        hwnd_insert_after: isize,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        u_flags: u32,
-    ) -> i32;
     fn SystemParametersInfoW(
         ui_action: u32,
         ui_param: u32,
@@ -137,31 +126,20 @@ extern "system" {
     ) -> i32;
 }
 
-fn disable_system_border(win: &WebviewWindow, rounded: bool) {
+/// Safe, one-time DWM attribute styling (NO SetWindowLongPtrW / SWP_FRAMECHANGED
+/// so tao/wry's subclassed WndProc never re-enters or panics across FFI boundaries).
+fn apply_dwm_borderless(win: &WebviewWindow, rounded: bool) {
+    let _ = win.set_shadow(false);
     #[cfg(target_os = "windows")]
     {
         if let Ok(hwnd) = win.hwnd() {
             let h = hwnd.0 as *mut std::ffi::c_void;
-            const GWL_STYLE: i32 = -16;
-            const WS_CAPTION: isize = 0x00C00000;
-            const WS_THICKFRAME: isize = 0x00040000;
-            const WS_BORDER: isize = 0x00800000;
             const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
             const DWMWCP_DONOTROUND: u32 = 1;
             const DWMWCP_ROUND: u32 = 2;
             const DWMWA_BORDER_COLOR: u32 = 34;
             const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
-            const SWP_NOMOVE: u32 = 0x0002;
-            const SWP_NOSIZE: u32 = 0x0001;
-            const SWP_NOZORDER: u32 = 0x0004;
-            const SWP_NOACTIVATE: u32 = 0x0010;
-            const SWP_FRAMECHANGED: u32 = 0x0020;
             unsafe {
-                let style = GetWindowLongPtrW(h, GWL_STYLE);
-                let clean_style = style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER);
-                if clean_style != style {
-                    SetWindowLongPtrW(h, GWL_STYLE, clean_style);
-                }
                 let corner_pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
                 let _ = DwmSetWindowAttribute(
                     h,
@@ -175,41 +153,52 @@ fn disable_system_border(win: &WebviewWindow, rounded: bool) {
                     &DWMWA_COLOR_NONE,
                     std::mem::size_of::<u32>() as u32,
                 );
-                let _ = SetWindowPos(
-                    h,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
             }
         }
     }
+}
+
+fn get_work_area(win: &WebviewWindow) -> (i32, i32, i32, i32, f64) {
+    let scale = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor().max(1.0))
+        .unwrap_or(1.0);
+    #[cfg(target_os = "windows")]
+    {
+        let mut rect = WinRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        unsafe {
+            let _ = SystemParametersInfoW(48 /* SPI_GETWORKAREA */, 0, &mut rect, 0);
+        }
+        let w = (rect.right - rect.left).max(400);
+        let h = (rect.bottom - rect.top).max(400);
+        return (rect.left, rect.top, w, h, scale);
+    }
     #[cfg(not(target_os = "windows"))]
-    let _ = win;
+    {
+        if let Ok(Some(mon)) = win.primary_monitor() {
+            let wa = mon.work_area();
+            return (wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32, scale);
+        }
+        (0, 0, 1920, 1040, scale)
+    }
 }
 
 fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u32) {
-    disable_system_border(win, false);
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor().max(1.0);
         let size = monitor.size();
         let pos = monitor.position();
-        let phys_w = (logical_width as f64 * scale).round() as i32;
-        let phys_h = (logical_height as f64 * scale).round() as i32;
-        let x = pos.x + ((size.width as i32 - phys_w) / 2);
+        let phys_w = (logical_width as f64 * scale).round() as u32;
+        let phys_h = (logical_height as f64 * scale).round() as u32;
+        let x = pos.x + ((size.width as i32 - phys_w as i32) / 2);
         let y = pos.y;
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = win.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(hwnd.0 as *mut std::ffi::c_void, -1, x, y, phys_w, phys_h, 0x0010 | 0x0020);
-            }
-            return;
-        }
-        let _ = win.set_size(LogicalSize::new(logical_width as f64, logical_height as f64));
+        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
         let _ = win.set_position(PhysicalPosition::new(x, y));
+        let _ = win.set_always_on_top(true);
+    } else {
+        let _ = win.set_size(LogicalSize::new(logical_width as f64, logical_height as f64));
     }
 }
 
@@ -220,75 +209,125 @@ fn position_edge_window(
     panel_align: &str,
     logical_width: u32,
 ) {
-    disable_system_border(win, false);
-    let scale = win
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor().max(1.0))
-        .unwrap_or(1.0);
-    let phys_w = (logical_width as f64 * scale).round() as i32;
+    let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
+    let phys_w = (logical_width as f64 * scale).round().max(200.0) as u32;
+    let ratio = match panel_size {
+        "small" => 0.46,
+        "large" => 0.94,
+        _ => 0.70,
+    };
+    let phys_h = ((wa_h as f64) * ratio).round().max(320.0) as u32;
+    let x = if side == "left" {
+        wa_x
+    } else {
+        wa_x + wa_w - phys_w as i32
+    };
+    let y = match panel_align {
+        "top" => wa_y,
+        "bottom" => wa_y + wa_h - phys_h as i32,
+        _ => wa_y + (wa_h - phys_h as i32) / 2,
+    };
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.set_always_on_top(true);
+}
 
-    #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = win.hwnd() {
-        let mut rect = WinRect { left: 0, top: 0, right: 1920, bottom: 1040 };
-        unsafe {
-            let _ = SystemParametersInfoW(48 /* SPI_GETWORKAREA */, 0, &mut rect, 0);
-        }
-        let work_w = (rect.right - rect.left).max(400);
-        let work_h = (rect.bottom - rect.top).max(400);
-        let ratio = match panel_size {
-            "small" => 0.46,
-            "large" => 0.94,
-            _ => 0.70,
-        };
-        let phys_h = ((work_h as f64) * ratio).round() as i32;
-        let x = if side == "left" {
-            rect.left
-        } else {
-            rect.left + work_w - phys_w
-        };
-        let y = match panel_align {
-            "top" => rect.top,
-            "bottom" => rect.bottom - phys_h,
-            _ => rect.top + (work_h - phys_h) / 2,
-        };
-        unsafe {
-            let _ = SetWindowPos(hwnd.0 as *mut std::ffi::c_void, -1, x, y, phys_w, phys_h, 0x0010 | 0x0020);
-        }
-        return;
+fn position_edgebar_window(win: &WebviewWindow, side: &str, panel_align: &str) {
+    let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
+    let phys_w = (16.0 * scale).round().max(12.0) as u32;
+    let phys_h = (140.0 * scale).round().max(100.0) as u32;
+    let x = if side == "left" {
+        wa_x
+    } else {
+        wa_x + wa_w - phys_w as i32
+    };
+    let y = match panel_align {
+        "top" => wa_y + 24,
+        "bottom" => wa_y + wa_h - phys_h as i32 - 24,
+        _ => wa_y + (wa_h - phys_h as i32) / 2,
+    };
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.set_always_on_top(true);
+}
+
+fn show_edge_only(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let side = lock_safe(&state.edge_position).clone();
+    let psize = lock_safe(&state.edge_panel_size).clone();
+    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    if let Some(center) = app.get_webview_window("center") {
+        let _ = center.hide();
     }
+    if let Some(edgebar) = app.get_webview_window("edgebar") {
+        let _ = edgebar.hide();
+    }
+    if let Some(edge) = app.get_webview_window("edge") {
+        position_edge_window(&edge, &side, &psize, &palign, 270);
+        let _ = edge.show();
+        let _ = edge.set_focus();
+        let _ = edge.emit("edgedrop:edge-hover", true);
+    }
+}
 
-    if let Ok(Some(monitor)) = win.primary_monitor() {
-        let work = monitor.work_area();
-        let lw = logical_width as f64;
-        let lx = work.position.x as f64 / scale;
-        let ly = work.position.y as f64 / scale;
-        let lwork_w = work.size.width as f64 / scale;
-        let lwork_h = (work.size.height as f64 / scale).round().max(300.0);
-        let target_x = if side == "left" { lx } else { lx + lwork_w - lw };
-        let _ = win.set_size(LogicalSize::new(lw, lwork_h));
-        let _ = win.set_position(LogicalPosition::new(target_x, ly));
+fn hide_edge_show_bar(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let side = lock_safe(&state.edge_position).clone();
+    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    if let Some(edge) = app.get_webview_window("edge") {
+        let _ = edge.hide();
+    }
+    if let Some(edgebar) = app.get_webview_window("edgebar") {
+        position_edgebar_window(&edgebar, &side, &palign);
+        let _ = edgebar.show();
+    }
+}
+
+fn show_center_only(app: &AppHandle, initial_extension: Option<String>) {
+    let state = app.state::<Arc<AppState>>();
+    let side = lock_safe(&state.edge_position).clone();
+    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    if let Some(edge) = app.get_webview_window("edge") {
+        let _ = edge.hide();
+    }
+    if let Some(edgebar) = app.get_webview_window("edgebar") {
+        position_edgebar_window(&edgebar, &side, &palign);
+        let _ = edgebar.show();
+    }
+    if let Some(center) = app.get_webview_window("center") {
+        let ext = initial_extension.as_deref().unwrap_or("");
+        let is_wide = matches!(
+            ext,
+            "screenshot" | "screenrecorder" | "quickwhiteboard" | "systeminfo" | "quickai" | "mooddrop" | "wallpapers" | "urlscreenshot" | "contacts"
+        );
+        let (w, h) = if is_wide { (1060.0, 740.0) } else { (860.0, 690.0) };
+        let _ = center.set_size(LogicalSize::new(w, h));
+        let _ = center.center();
+        let _ = center.show();
+        let _ = center.set_focus();
+        if let Some(ext_id) = initial_extension {
+            let _ = center.emit("edgedrop:open-extension", ext_id);
+        }
     }
 }
 
 #[tauri::command]
 fn toggle_window(app: AppHandle, show: Option<bool>) -> Result<(), String> {
-    if let Some(edge) = app.get_webview_window("edge") {
-        let should_show = show.unwrap_or_else(|| !edge.is_visible().unwrap_or(false));
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let should_show = show.unwrap_or_else(|| {
+            app_clone
+                .get_webview_window("edge")
+                .and_then(|w| w.is_visible().ok())
+                .map(|v| !v)
+                .unwrap_or(true)
+        });
         if should_show {
-            let state = app.state::<Arc<AppState>>();
-            let side = lock_safe(&state.edge_position).clone();
-            let psize = lock_safe(&state.edge_panel_size).clone();
-            let palign = lock_safe(&state.edge_panel_alignment).clone();
-            position_edge_window(&edge, &side, &psize, &palign, 270);
-            let _ = edge.show();
-            position_edge_window(&edge, &side, &psize, &palign, 270);
-            let _ = edge.emit("edgedrop:edge-hover", true);
+            show_edge_only(&app_clone);
         } else {
-            let _ = edge.hide();
+            hide_edge_show_bar(&app_clone);
         }
-    }
+    });
     Ok(())
 }
 
@@ -298,71 +337,44 @@ fn set_window_presentation(
     presentation: String,
     initial_extension: Option<String>,
 ) -> Result<(), String> {
-    if presentation == "center" {
-        if let Some(edge) = app.get_webview_window("edge") {
-            let _ = edge.hide();
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if presentation == "center" {
+            show_center_only(&app_clone, initial_extension);
+        } else {
+            show_edge_only(&app_clone);
         }
-        if let Some(center) = app.get_webview_window("center") {
-            let ext = initial_extension.as_deref().unwrap_or("");
-            let is_launcher = ext == "woxlauncher";
-            let is_wide = matches!(
-                ext,
-                "screenshot" | "screenrecorder" | "quickwhiteboard" | "systeminfo" | "quickai" | "mooddrop" | "wallpapers"
-            );
-            let (w, h) = if is_launcher {
-                (620.0, 68.0)
-            } else if is_wide {
-                (1060.0, 740.0)
-            } else {
-                (840.0, 690.0)
-            };
-            let _ = center.set_size(LogicalSize::new(w, h));
-            let _ = center.center();
-            disable_system_border(&center, !is_launcher);
-            let _ = center.show();
-            disable_system_border(&center, !is_launcher);
-            let _ = center.set_focus();
-            if let Some(ext_id) = initial_extension {
-                let _ = center.emit("edgedrop:open-extension", ext_id);
-            }
-        }
-    } else {
-        if let Some(center) = app.get_webview_window("center") {
-            let _ = center.hide();
-        }
-        if let Some(edge) = app.get_webview_window("edge") {
-            let state = app.state::<Arc<AppState>>();
-            let side = lock_safe(&state.edge_position).clone();
-            let psize = lock_safe(&state.edge_panel_size).clone();
-            let palign = lock_safe(&state.edge_panel_alignment).clone();
-            position_edge_window(&edge, &side, &psize, &palign, 270);
-            let _ = edge.show();
-            position_edge_window(&edge, &side, &psize, &palign, 270);
-            let _ = edge.set_focus();
-            let _ = edge.emit("edgedrop:edge-hover", true);
-        }
-    }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn center_resize(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
-    if let Some(center) = app.get_webview_window("center") {
-        let _ = center.set_size(LogicalSize::new(width.max(360) as f64, height.max(68) as f64));
-        let _ = center.center();
-    }
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(center) = app_clone.get_webview_window("center") {
+            let _ = center.set_size(LogicalSize::new(width.max(360) as f64, height.max(68) as f64));
+            let _ = center.center();
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn center_fullscreen(app: AppHandle, fullscreen: Option<bool>) -> Result<bool, String> {
-    if let Some(center) = app.get_webview_window("center") {
+    let next = if let Some(center) = app.get_webview_window("center") {
         let current = center.is_fullscreen().unwrap_or(false);
-        let next = fullscreen.unwrap_or(!current);
-        let _ = center.set_fullscreen(next);
-        return Ok(next);
-    }
-    Ok(false)
+        fullscreen.unwrap_or(!current)
+    } else {
+        false
+    };
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(center) = app_clone.get_webview_window("center") {
+            let _ = center.set_fullscreen(next);
+        }
+    });
+    Ok(next)
 }
 
 #[tauri::command]
@@ -373,41 +385,56 @@ fn tasks_broadcast(app: AppHandle, tasks: Value) -> Result<bool, String> {
 
 #[tauri::command]
 fn set_top_notch_expanded(app: AppHandle, expanded: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("topnotch") {
-        if expanded {
-            position_top_notch(&win, 740, 298);
-        } else {
-            position_top_notch(&win, 424, 44);
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_clone.get_webview_window("topnotch") {
+            if expanded {
+                position_top_notch(&win, 740, 298);
+            } else {
+                position_top_notch(&win, 424, 44);
+            }
+            let _ = win.show();
         }
-    }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn set_top_notch_bounds(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("topnotch") {
-        position_top_notch(&win, width.max(380), height.max(38));
-    }
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_clone.get_webview_window("topnotch") {
+            position_top_notch(&win, width.max(380), height.max(38));
+            let _ = win.show();
+        }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn set_top_notch_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("topnotch") {
-        if visible {
-            let _ = win.show();
-        } else {
-            let _ = win.hide();
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_clone.get_webview_window("topnotch") {
+            if visible {
+                position_top_notch(&win, 424, 44);
+                let _ = win.show();
+            } else {
+                let _ = win.hide();
+            }
         }
-    }
+    });
     Ok(())
 }
 
 #[tauri::command]
 fn set_top_notch_always_on_top(app: AppHandle, on_top: bool) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("topnotch") {
-        let _ = win.set_always_on_top(on_top);
-    }
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_clone.get_webview_window("topnotch") {
+            let _ = win.set_always_on_top(on_top);
+        }
+    });
     Ok(())
 }
 
@@ -428,9 +455,15 @@ fn set_dock_layout(
     }
     let psize = lock_safe(&state.edge_panel_size).clone();
     let palign = lock_safe(&state.edge_panel_alignment).clone();
-    if let Some(edge) = app.get_webview_window("edge") {
-        position_edge_window(&edge, &position, &psize, &palign, 270);
-    }
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(edge) = app_clone.get_webview_window("edge") {
+            position_edge_window(&edge, &position, &psize, &palign, 270);
+        }
+        if let Some(edgebar) = app_clone.get_webview_window("edgebar") {
+            position_edgebar_window(&edgebar, &position, &palign);
+        }
+    });
     Ok(())
 }
 
@@ -1619,29 +1652,111 @@ fn list_desktop_capture_sources() -> Vec<Value> {
     vec![]
 }
 
+fn scan_local_ai_dir(dir: &Path, label: &str) -> (bool, u64, u64, f64, [u64; 7], Vec<Value>, String) {
+    if !dir.exists() {
+        return (false, 0, 0, 0.0, [0; 7], vec![], format!("{} not found", label));
+    }
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut weekly = [0u64; 7];
+    let mut tokens_today: u64 = 0;
+    let mut tokens_all: u64 = 0;
+    let mut sessions: Vec<(u64, String, u64)> = Vec::new();
+    let mut file_count: usize = 0;
+
+    for entry in WalkDir::new(dir).max_depth(4).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let ext = entry.path().extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if !matches!(ext.as_str(), "jsonl" | "json" | "log" | "db" | "sqlite" | "md") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            let size = meta.len();
+            if size == 0 {
+                continue;
+            }
+            file_count += 1;
+            let est_tokens = (size / 6).max(50);
+            tokens_all += est_tokens;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let age_secs = now_secs.saturating_sub(mtime);
+            let day_ago = (age_secs / 86_400) as usize;
+            if day_ago < 7 {
+                let idx = 6 - day_ago;
+                weekly[idx] += est_tokens;
+            }
+            if day_ago == 0 {
+                tokens_today += est_tokens;
+                let fname = entry
+                    .path()
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("session")
+                    .chars()
+                    .take(28)
+                    .collect::<String>();
+                sessions.push((mtime, fname, est_tokens));
+            }
+            if file_count >= 120 {
+                break;
+            }
+        }
+    }
+
+    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    let recent_sessions: Vec<Value> = sessions
+        .into_iter()
+        .take(5)
+        .map(|(_, title, tokens)| {
+            let cost = (tokens as f64 / 1_000_000.0) * 3.0;
+            json!({ "title": title, "tokens": tokens, "costUsd": (cost * 100.0).round() / 100.0 })
+        })
+        .collect();
+    let cost_today = ((tokens_today as f64 / 1_000_000.0) * 3.0 * 100.0).round() / 100.0;
+    let note = if file_count > 0 {
+        format!("{} local files scanned", file_count)
+    } else {
+        format!("{} folder detected", label)
+    };
+    (true, tokens_today, tokens_all, cost_today, weekly, recent_sessions, note)
+}
+
 #[tauri::command]
 async fn get_ai_limits(deepseek_api_key: Option<String>) -> Vec<Value> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let claude_exists = home.join(".claude").exists();
-    let codex_exists = home.join(".codex").exists();
-    let agy_exists = home.join(".gemini").join("antigravity").exists();
-    let opencode_exists = home.join(".local").join("share").join("opencode").exists() || home.join(".opencode").exists();
+    let claude = scan_local_ai_dir(&home.join(".claude"), "~/.claude");
+    let codex = scan_local_ai_dir(&home.join(".codex"), "~/.codex");
+    let agy = scan_local_ai_dir(&home.join(".gemini").join("antigravity"), "~/.gemini/antigravity");
+    let opencode_path = if home.join(".local").join("share").join("opencode").exists() {
+        home.join(".local").join("share").join("opencode")
+    } else {
+        home.join(".opencode")
+    };
+    let opencode = scan_local_ai_dir(&opencode_path, "~/.opencode");
 
     let mut deepseek_auth = false;
     let mut deepseek_balance = String::from("No API Key");
+    let mut deepseek_note = String::from("Add API key to view balance");
     if let Some(key) = deepseek_api_key.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(6))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        if let Ok(resp) = client
+        match client
             .get("https://api.deepseek.com/user/balance")
             .bearer_auth(key)
             .send()
             .await
         {
-            if resp.status().is_success() {
+            Ok(resp) if resp.status().is_success() => {
                 deepseek_auth = true;
+                deepseek_note = String::from("Live DeepSeek balance API");
                 if let Ok(body) = resp.json::<Value>().await {
                     if let Some(infos) = body.get("balance_infos").and_then(|v| v.as_array()) {
                         if let Some(first) = infos.first() {
@@ -1651,54 +1766,73 @@ async fn get_ai_limits(deepseek_api_key: Option<String>) -> Vec<Value> {
                         }
                     }
                 }
-            } else {
+            }
+            Ok(resp) => {
                 deepseek_balance = format!("HTTP {}", resp.status().as_u16());
+                deepseek_note = String::from("Check API key permissions");
+            }
+            Err(_) => {
+                deepseek_balance = String::from("Offline");
+                deepseek_note = String::from("Could not reach api.deepseek.com");
             }
         }
     }
+
+    let make_pct = |tokens: u64, cap: u64| -> u64 {
+        if tokens == 0 || cap == 0 { 0 } else { ((tokens as f64 / cap as f64) * 100.0).round().min(100.0) as u64 }
+    };
 
     vec![
         json!({
             "id": "claude",
             "name": "Claude Code",
-            "installed": claude_exists,
-            "authenticated": claude_exists,
-            "planOrTier": if claude_exists { "Local Session" } else { "Not detected" },
-            "fiveHourPct": 0,
-            "sevenDayPct": 0,
-            "resetFiveHourText": "Auto",
-            "resetSevenDayText": "Weekly",
-            "tokensToday": 0,
-            "tokensAllTime": 0,
-            "costTodayUsd": 0.0,
+            "installed": claude.0,
+            "authenticated": claude.0,
+            "planOrTier": if claude.0 { "Local Session" } else { "Not detected" },
+            "fiveHourPct": make_pct(claude.1, 2_000_000),
+            "sevenDayPct": make_pct(claude.4.iter().sum(), 14_000_000),
+            "resetFiveHourText": "5h est.",
+            "resetSevenDayText": "7d est.",
+            "tokensToday": claude.1,
+            "tokensAllTime": claude.2,
+            "costTodayUsd": claude.3,
+            "weeklyBars": claude.4,
+            "recentSessions": claude.5,
+            "sourceNote": claude.6,
         }),
         json!({
             "id": "codex",
             "name": "OpenAI Codex",
-            "installed": codex_exists,
-            "authenticated": codex_exists,
-            "planOrTier": if codex_exists { "Local Session" } else { "Not detected" },
-            "fiveHourPct": 0,
-            "sevenDayPct": 0,
-            "resetFiveHourText": "Auto",
-            "resetSevenDayText": "Weekly",
-            "tokensToday": 0,
-            "tokensAllTime": 0,
-            "costTodayUsd": 0.0,
+            "installed": codex.0,
+            "authenticated": codex.0,
+            "planOrTier": if codex.0 { "Local Session" } else { "Not detected" },
+            "fiveHourPct": make_pct(codex.1, 2_000_000),
+            "sevenDayPct": make_pct(codex.4.iter().sum(), 14_000_000),
+            "resetFiveHourText": "5h est.",
+            "resetSevenDayText": "7d est.",
+            "tokensToday": codex.1,
+            "tokensAllTime": codex.2,
+            "costTodayUsd": codex.3,
+            "weeklyBars": codex.4,
+            "recentSessions": codex.5,
+            "sourceNote": codex.6,
         }),
         json!({
             "id": "antigravity",
             "name": "Antigravity",
-            "installed": agy_exists,
-            "authenticated": agy_exists,
-            "planOrTier": if agy_exists { "Workspace Active" } else { "Not detected" },
-            "fiveHourPct": 0,
-            "sevenDayPct": 0,
+            "installed": agy.0,
+            "authenticated": agy.0,
+            "planOrTier": if agy.0 { "Workspace Active" } else { "Not detected" },
+            "fiveHourPct": make_pct(agy.1, 2_000_000),
+            "sevenDayPct": make_pct(agy.4.iter().sum(), 14_000_000),
             "resetFiveHourText": "5h window",
             "resetSevenDayText": "7d window",
-            "tokensToday": 0,
-            "tokensAllTime": 0,
-            "costTodayUsd": 0.0,
+            "tokensToday": agy.1,
+            "tokensAllTime": agy.2,
+            "costTodayUsd": agy.3,
+            "weeklyBars": agy.4,
+            "recentSessions": agy.5,
+            "sourceNote": agy.6,
         }),
         json!({
             "id": "deepseek",
@@ -1714,20 +1848,26 @@ async fn get_ai_limits(deepseek_api_key: Option<String>) -> Vec<Value> {
             "tokensAllTime": 0,
             "costTodayUsd": 0.0,
             "balanceText": deepseek_balance,
+            "weeklyBars": [0, 0, 0, 0, 0, 0, 0],
+            "recentSessions": [],
+            "sourceNote": deepseek_note,
         }),
         json!({
             "id": "opencode",
             "name": "OpenCode",
-            "installed": opencode_exists,
-            "authenticated": opencode_exists,
-            "planOrTier": if opencode_exists { "Local Session" } else { "Not detected" },
-            "fiveHourPct": 0,
-            "sevenDayPct": 0,
-            "resetFiveHourText": "Auto",
-            "resetSevenDayText": "Weekly",
-            "tokensToday": 0,
-            "tokensAllTime": 0,
-            "costTodayUsd": 0.0,
+            "installed": opencode.0,
+            "authenticated": opencode.0,
+            "planOrTier": if opencode.0 { "Local Session" } else { "Not detected" },
+            "fiveHourPct": make_pct(opencode.1, 2_000_000),
+            "sevenDayPct": make_pct(opencode.4.iter().sum(), 14_000_000),
+            "resetFiveHourText": "5h est.",
+            "resetSevenDayText": "7d est.",
+            "tokensToday": opencode.1,
+            "tokensAllTime": opencode.2,
+            "costTodayUsd": opencode.3,
+            "weeklyBars": opencode.4,
+            "recentSessions": opencode.5,
+            "sourceNote": opencode.6,
         }),
     ]
 }
@@ -2211,21 +2351,43 @@ pub fn run() {
             });
             app.manage(shared.clone());
 
-            // Position background WebViews on startup
+            // Read saved dock layout from config.json before positioning windows
+            let (init_pos, init_size, init_align, init_show_notch) = {
+                let cfg = lock_safe(&shared.config);
+                let s = cfg.get("settings");
+                let p = s.and_then(|v| v.get("position")).and_then(|v| v.as_str()).unwrap_or("right").to_string();
+                let sz = s.and_then(|v| v.get("panelSize")).and_then(|v| v.as_str()).unwrap_or("medium").to_string();
+                let al = s.and_then(|v| v.get("panelAlignment")).and_then(|v| v.as_str()).unwrap_or("center").to_string();
+                let sn = s.and_then(|v| v.get("showTopNotch")).and_then(|v| v.as_bool()).unwrap_or(true);
+                (p, sz, al, sn)
+            };
+            *lock_safe(&shared.edge_position) = init_pos.clone();
+            *lock_safe(&shared.edge_panel_size) = init_size.clone();
+            *lock_safe(&shared.edge_panel_alignment) = init_align.clone();
+
+            // Position windows safely once (NO SetWindowLongPtrW / SWP_FRAMECHANGED!)
             if let Some(notch) = app.get_webview_window("topnotch") {
+                apply_dwm_borderless(&notch, false);
                 position_top_notch(&notch, 424, 44);
-                let _ = notch.show();
-                position_top_notch(&notch, 424, 44);
+                if init_show_notch {
+                    let _ = notch.show();
+                }
             }
             if let Some(edge) = app.get_webview_window("edge") {
-                position_edge_window(&edge, "right", "medium", "center", 270);
+                apply_dwm_borderless(&edge, false);
+                position_edge_window(&edge, &init_pos, &init_size, &init_align, 270);
+                let _ = edge.hide();
+            }
+            if let Some(edgebar) = app.get_webview_window("edgebar") {
+                apply_dwm_borderless(&edgebar, false);
+                position_edgebar_window(&edgebar, &init_pos, &init_align);
+                let _ = edgebar.show();
             }
             if let Some(center) = app.get_webview_window("center") {
-                let _ = center.set_size(LogicalSize::new(840.0, 690.0));
+                apply_dwm_borderless(&center, true);
+                let _ = center.set_size(LogicalSize::new(860.0, 690.0));
                 let _ = center.center();
-                disable_system_border(&center, true);
                 let _ = center.show();
-                disable_system_border(&center, true);
                 let _ = center.set_focus();
                 let center_clone = center.clone();
                 center.on_window_event(move |event| {
@@ -2235,46 +2397,6 @@ pub fn run() {
                     }
                 });
             }
-
-            // Screen-edge cursor hover sensor (only dispatches to main thread when cursor enters edge)
-            let handle_for_edge = app.handle().clone();
-            let state_for_edge = shared.clone();
-            std::thread::spawn(move || {
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(160));
-                    if let Ok(cursor) = handle_for_edge.cursor_position() {
-                        if let Some(edge) = handle_for_edge.get_webview_window("edge") {
-                            if edge.is_visible().unwrap_or(false) {
-                                continue;
-                            }
-                            if let Ok(Some(mon)) = edge.primary_monitor() {
-                                let work = mon.work_area();
-                                let side = lock_safe(&state_for_edge.edge_position).clone();
-                                let psize = lock_safe(&state_for_edge.edge_panel_size).clone();
-                                let palign = lock_safe(&state_for_edge.edge_panel_alignment).clone();
-                                let in_y = cursor.y >= work.position.y as f64
-                                    && cursor.y <= (work.position.y + work.size.height as i32) as f64;
-                                let at_edge = if side == "left" {
-                                    cursor.x <= (work.position.x + 14) as f64
-                                } else {
-                                    cursor.x >= (work.position.x + work.size.width as i32 - 14) as f64
-                                };
-                                if in_y && at_edge {
-                                    let h = handle_for_edge.clone();
-                                    let _ = handle_for_edge.run_on_main_thread(move || {
-                                        if let Some(e) = h.get_webview_window("edge") {
-                                            position_edge_window(&e, &side, &psize, &palign, 270);
-                                            let _ = e.show();
-                                            position_edge_window(&e, &side, &psize, &palign, 270);
-                                            let _ = e.emit("edgedrop:edge-hover", true);
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            });
 
             // System Tray
             if let (Ok(open_center), Ok(toggle_edge), Ok(toggle_notch), Ok(quit_item)) = (
@@ -2294,22 +2416,31 @@ pub fn run() {
                                 let _ = set_window_presentation(app.clone(), "center".to_string(), None);
                             }
                             "toggle_edge" => {
-                                if let Some(edge) = app.get_webview_window("edge") {
-                                    if edge.is_visible().unwrap_or(false) {
-                                        let _ = edge.hide();
+                                let app_c = app.clone();
+                                let _ = app.run_on_main_thread(move || {
+                                    let visible = app_c
+                                        .get_webview_window("edge")
+                                        .and_then(|e| e.is_visible().ok())
+                                        .unwrap_or(false);
+                                    if visible {
+                                        hide_edge_show_bar(&app_c);
                                     } else {
-                                        let _ = set_window_presentation(app.clone(), "edge".to_string(), None);
+                                        show_edge_only(&app_c);
                                     }
-                                }
+                                });
                             }
                             "toggle_notch" => {
-                                if let Some(notch) = app.get_webview_window("topnotch") {
-                                    if notch.is_visible().unwrap_or(false) {
-                                        let _ = notch.hide();
-                                    } else {
-                                        let _ = notch.show();
+                                let app_c = app.clone();
+                                let _ = app.run_on_main_thread(move || {
+                                    if let Some(notch) = app_c.get_webview_window("topnotch") {
+                                        if notch.is_visible().unwrap_or(false) {
+                                            let _ = notch.hide();
+                                        } else {
+                                            position_top_notch(&notch, 424, 44);
+                                            let _ = notch.show();
+                                        }
                                     }
-                                }
+                                });
                             }
                             "quit" => app.exit(0),
                             _ => {}
@@ -2438,6 +2569,13 @@ pub fn run() {
             google_fetch,
             spotify_fetch,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running quickapps tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building quickapps tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

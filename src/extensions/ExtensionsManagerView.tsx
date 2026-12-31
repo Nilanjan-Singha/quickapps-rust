@@ -122,7 +122,7 @@ const EXTENSION_CATEGORIES: { title: string; ids: ExtensionId[] }[] = [
   },
   {
     title: 'AI & System',
-    ids: ['quickai', 'ailimits', 'googlelens', 'screenocr', 'woxlauncher', 'quickterminal', 'processfinder', 'systeminfo', 'speedtest', 'winget', 'passwordmanager'],
+    ids: ['quickai', 'ailimits', 'googlelens', 'screenocr', 'quickterminal', 'processfinder', 'systeminfo', 'speedtest', 'winget', 'passwordmanager'],
   },
 ];
 
