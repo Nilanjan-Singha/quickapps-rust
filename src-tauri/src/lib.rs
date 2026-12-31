@@ -52,6 +52,18 @@ pub struct AppState {
     pub edge_position: Mutex<String>,
     pub edge_panel_size: Mutex<String>,
     pub edge_panel_alignment: Mutex<String>,
+    pub media_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub folder_server_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+}
+
+fn hidden_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd
 }
 
 fn now_ms() -> u64 {
@@ -125,7 +137,7 @@ extern "system" {
     ) -> i32;
 }
 
-fn disable_system_border(win: &WebviewWindow) {
+fn disable_system_border(win: &WebviewWindow, rounded: bool) {
     #[cfg(target_os = "windows")]
     {
         if let Ok(hwnd) = win.hwnd() {
@@ -136,6 +148,7 @@ fn disable_system_border(win: &WebviewWindow) {
             const WS_BORDER: isize = 0x00800000;
             const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
             const DWMWCP_DONOTROUND: u32 = 1;
+            const DWMWCP_ROUND: u32 = 2;
             const DWMWA_BORDER_COLOR: u32 = 34;
             const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
             const SWP_NOMOVE: u32 = 0x0002;
@@ -149,10 +162,11 @@ fn disable_system_border(win: &WebviewWindow) {
                 if clean_style != style {
                     SetWindowLongPtrW(h, GWL_STYLE, clean_style);
                 }
+                let corner_pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
                 let _ = DwmSetWindowAttribute(
                     h,
                     DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &DWMWCP_DONOTROUND,
+                    &corner_pref,
                     std::mem::size_of::<u32>() as u32,
                 );
                 let _ = DwmSetWindowAttribute(
@@ -178,7 +192,7 @@ fn disable_system_border(win: &WebviewWindow) {
 }
 
 fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u32) {
-    disable_system_border(win);
+    disable_system_border(win, false);
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor().max(1.0);
         let size = monitor.size();
@@ -206,7 +220,7 @@ fn position_edge_window(
     panel_align: &str,
     logical_width: u32,
 ) {
-    disable_system_border(win);
+    disable_system_border(win, false);
     let scale = win
         .primary_monitor()
         .ok()
@@ -267,9 +281,9 @@ fn toggle_window(app: AppHandle, show: Option<bool>) -> Result<(), String> {
             let side = lock_safe(&state.edge_position).clone();
             let psize = lock_safe(&state.edge_panel_size).clone();
             let palign = lock_safe(&state.edge_panel_alignment).clone();
-            position_edge_window(&edge, &side, &psize, &palign, 290);
+            position_edge_window(&edge, &side, &psize, &palign, 270);
             let _ = edge.show();
-            position_edge_window(&edge, &side, &psize, &palign, 290);
+            position_edge_window(&edge, &side, &psize, &palign, 270);
             let _ = edge.emit("edgedrop:edge-hover", true);
         } else {
             let _ = edge.hide();
@@ -304,9 +318,9 @@ fn set_window_presentation(
             };
             let _ = center.set_size(LogicalSize::new(w, h));
             let _ = center.center();
-            disable_system_border(&center);
+            disable_system_border(&center, !is_launcher);
             let _ = center.show();
-            disable_system_border(&center);
+            disable_system_border(&center, !is_launcher);
             let _ = center.set_focus();
             if let Some(ext_id) = initial_extension {
                 let _ = center.emit("edgedrop:open-extension", ext_id);
@@ -321,9 +335,9 @@ fn set_window_presentation(
             let side = lock_safe(&state.edge_position).clone();
             let psize = lock_safe(&state.edge_panel_size).clone();
             let palign = lock_safe(&state.edge_panel_alignment).clone();
-            position_edge_window(&edge, &side, &psize, &palign, 290);
+            position_edge_window(&edge, &side, &psize, &palign, 270);
             let _ = edge.show();
-            position_edge_window(&edge, &side, &psize, &palign, 290);
+            position_edge_window(&edge, &side, &psize, &palign, 270);
             let _ = edge.set_focus();
             let _ = edge.emit("edgedrop:edge-hover", true);
         }
@@ -415,7 +429,7 @@ fn set_dock_layout(
     let psize = lock_safe(&state.edge_panel_size).clone();
     let palign = lock_safe(&state.edge_panel_alignment).clone();
     if let Some(edge) = app.get_webview_window("edge") {
-        position_edge_window(&edge, &position, &psize, &palign, 290);
+        position_edge_window(&edge, &position, &psize, &palign, 270);
     }
     Ok(())
 }
@@ -467,7 +481,7 @@ fn get_file_icon(target_path: String) -> Option<String> {
             "Add-Type -AssemblyName System.Drawing; $ico = [System.Drawing.Icon]::ExtractAssociatedIcon('{}'); if ($ico) {{ $ms = New-Object System.IO.MemoryStream; $ico.ToBitmap().Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($ms.ToArray()) }}",
             esc
         );
-        if let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output() {
+        if let Ok(out) = hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).output() {
             let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !b64.is_empty() {
                 return Some(format!("data:image/png;base64,{}", b64));
@@ -561,7 +575,7 @@ fn open_external_link(url: String) -> Result<bool, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
+        hidden_cmd("cmd")
             .args(["/C", "start", "", trimmed])
             .spawn()
             .map_err(|e| e.to_string())?;
@@ -593,7 +607,7 @@ fn launch_shortcut(target: String) -> Result<Value, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let res = Command::new("cmd")
+        let res = hidden_cmd("cmd")
             .args(["/C", "start", "", trimmed])
             .spawn();
         return match res {
@@ -628,46 +642,24 @@ fn save_binary_file(default_name: String, bytes: Vec<u8>, reference_path: Option
 
 #[tauri::command]
 fn select_file(multiple: bool, title: Option<String>) -> Value {
-    #[cfg(target_os = "windows")]
-    {
-        let t = title.unwrap_or_else(|| "Select File".to_string()).replace('\'', "''");
-        let multi = if multiple { "$true" } else { "$false" };
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{}'; $d.Multiselect = {}; if ($d.ShowDialog() -eq 'OK') {{ $d.FileNames | ConvertTo-Json -Compress }}",
-            t, multi
-        );
-        if let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output() {
-            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !txt.is_empty() {
-                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                    let paths: Vec<String> = match val {
-                        Value::Array(arr) => arr.into_iter().filter_map(|v| v.as_str().map(String::from)).collect(),
-                        Value::String(s) => vec![s],
-                        _ => vec![],
-                    };
-                    return json!({ "canceled": paths.is_empty(), "filePaths": paths });
-                }
-            }
+    let t = title.unwrap_or_else(|| "Select File".to_string());
+    let dialog = rfd::FileDialog::new().set_title(&t);
+    if multiple {
+        if let Some(files) = dialog.pick_files() {
+            let paths: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+            return json!({ "canceled": paths.is_empty(), "filePaths": paths });
         }
+    } else if let Some(file) = dialog.pick_file() {
+        return json!({ "canceled": false, "filePaths": [file.to_string_lossy().to_string()] });
     }
     json!({ "canceled": true, "filePaths": [] })
 }
 
 #[tauri::command]
 fn select_folder(title: Option<String>) -> Value {
-    #[cfg(target_os = "windows")]
-    {
-        let t = title.unwrap_or_else(|| "Select Folder".to_string()).replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{}'; $d.ValidateNames = $false; $d.CheckFileExists = $false; $d.CheckPathExists = $true; $d.FileName = 'Select Folder'; if ($d.ShowDialog() -eq 'OK') {{ Split-Path -Path $d.FileName -Parent }}",
-            t
-        );
-        if let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output() {
-            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !txt.is_empty() {
-                return json!({ "canceled": false, "filePaths": [txt] });
-            }
-        }
+    let t = title.unwrap_or_else(|| "Select Folder".to_string());
+    if let Some(folder) = rfd::FileDialog::new().set_title(&t).pick_folder() {
+        return json!({ "canceled": false, "filePaths": [folder.to_string_lossy().to_string()] });
     }
     json!({ "canceled": true, "filePaths": [] })
 }
@@ -681,7 +673,7 @@ fn set_wallpaper(file_path: String) -> Value {
             "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class W {{ [DllImport(\"user32.dll\", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni); }}'; [W]::SystemParametersInfo(20, 0, '{}', 3)",
             esc
         );
-        let ok = Command::new("powershell")
+        let ok = hidden_cmd("powershell")
             .args(["-NoProfile", "-Command", &script])
             .status()
             .map(|s| s.success())
@@ -773,18 +765,22 @@ fn utility_zip(payload: Value) -> Value {
     {
         let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("zip");
         let dest = payload.get("destination").and_then(|v| v.as_str()).unwrap_or("");
-        let sources: Vec<String> = payload
+        let archive = payload.get("archive").and_then(|v| v.as_str()).unwrap_or("");
+        let mut sources: Vec<String> = payload
             .get("sources")
             .and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
             .unwrap_or_default();
+        if sources.is_empty() && !archive.is_empty() {
+            sources.push(archive.to_string());
+        }
         if mode == "unzip" && !sources.is_empty() {
             let script = format!(
                 "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
                 sources[0].replace('\'', "''"),
                 dest.replace('\'', "''")
             );
-            let ok = Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
+            let ok = hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
             return json!({ "success": ok, "outputPath": dest });
         } else if !sources.is_empty() {
             let quoted: Vec<String> = sources.iter().map(|s| format!("'{}'", s.replace('\'', "''"))).collect();
@@ -793,7 +789,7 @@ fn utility_zip(payload: Value) -> Value {
                 quoted.join(","),
                 dest.replace('\'', "''")
             );
-            let ok = Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
+            let ok = hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
             return json!({ "success": ok, "outputPath": dest });
         }
     }
@@ -895,7 +891,7 @@ fn winget_run(action: String, query: Option<String>) -> Value {
                 args.extend(["list", "--accept-source-agreements"]);
             }
         }
-        if let Ok(out) = Command::new("winget").args(&args).output() {
+        if let Ok(out) = hidden_cmd("winget").args(&args).output() {
             return json!({
                 "success": out.status.success(),
                 "output": String::from_utf8_lossy(&out.stdout).to_string(),
@@ -916,7 +912,7 @@ fn capture_desktop_screen() -> Value {
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
             tmp_str.replace('\'', "''")
         );
-        if Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false) {
+        if hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false) {
             if let Ok(bytes) = fs::read(&tmp) {
                 let _ = fs::remove_file(&tmp);
                 let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -995,21 +991,66 @@ fn list_processes(query: Option<String>) -> Value {
     let mut sys = System::new_all();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let q = query.unwrap_or_default().to_lowercase();
+
+    let mut ports_list: Vec<Value> = Vec::new();
+    let mut pid_ports: HashMap<u32, Vec<u16>> = HashMap::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = hidden_cmd("netstat").args(["-ano", "-p", "TCP"]).output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 5 && (cols[0] == "TCP" || cols[0] == "UDP") {
+                    if let Ok(pid) = cols[cols.len() - 1].parse::<u32>() {
+                        if let Some(port_str) = cols[1].rsplit(':').next() {
+                            if let Ok(port) = port_str.parse::<u16>() {
+                                let addr = cols[1].rsplit_once(':').map(|x| x.0).unwrap_or("0.0.0.0");
+                                pid_ports.entry(pid).or_default().push(port);
+                                ports_list.push(json!({
+                                    "LocalPort": port,
+                                    "LocalAddress": addr,
+                                    "OwningProcess": pid,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut procs: Vec<Value> = sys
         .processes()
         .iter()
-        .filter(|(_, p)| q.is_empty() || p.name().to_string_lossy().to_lowercase().contains(&q))
+        .filter(|(pid, p)| {
+            if q.is_empty() {
+                return true;
+            }
+            let name_match = p.name().to_string_lossy().to_lowercase().contains(&q);
+            let pid_match = pid.as_u32().to_string().contains(&q);
+            let port_match = pid_ports
+                .get(&pid.as_u32())
+                .map(|ps| ps.iter().any(|pt| pt.to_string().contains(&q)))
+                .unwrap_or(false);
+            name_match || pid_match || port_match
+        })
         .map(|(pid, p)| {
+            let pid_u32 = pid.as_u32();
+            let exe = p.exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+            let mut ports = pid_ports.get(&pid_u32).cloned().unwrap_or_default();
+            ports.sort_unstable();
+            ports.dedup();
             json!({
-                "pid": pid.as_u32(),
-                "name": p.name().to_string_lossy(),
-                "cpu": p.cpu_usage(),
-                "memory": p.memory(),
+                "ProcessId": pid_u32,
+                "Name": p.name().to_string_lossy(),
+                "WorkingSetSize": p.memory(),
+                "ExecutablePath": exe,
+                "Ports": ports,
             })
         })
         .collect();
-    procs.truncate(120);
-    json!({ "success": true, "processes": procs, "ports": [] })
+    procs.truncate(160);
+    json!({ "success": true, "processes": procs, "ports": ports_list })
 }
 
 #[tauri::command]
@@ -1046,7 +1087,7 @@ fn delete_clipboard_item(state: tauri::State<Arc<AppState>>, id: String) -> bool
 fn exec_quick_terminal(command: String, cwd: Option<String>) -> Value {
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("powershell");
+        let mut cmd = hidden_cmd("powershell");
         cmd.args(["-NoProfile", "-Command", &command]);
         if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
             cmd.current_dir(dir);
@@ -1082,7 +1123,7 @@ fn control_system_media(action: String) -> bool {
             "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class K {{ [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo); }}'; [K]::keybd_event({}, 0, 0, 0); [K]::keybd_event({}, 0, 2, 0)",
             vk, vk
         );
-        return Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
+        return hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
     }
     #[cfg(not(target_os = "windows"))]
     false
@@ -1562,6 +1603,564 @@ async fn spotify_fetch(
     Ok(json!({ "ok": ok, "status": status, "data": data }))
 }
 
+#[tauri::command]
+fn list_desktop_capture_sources() -> Vec<Value> {
+    let cap = capture_desktop_screen();
+    if cap.get("success").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if let Some(data_url) = cap.get("dataUrl").and_then(|v| v.as_str()) {
+            return vec![json!({
+                "id": "screen:0:0",
+                "name": "Entire Screen (Primary Display)",
+                "type": "screen",
+                "dataUrl": data_url,
+            })];
+        }
+    }
+    vec![]
+}
+
+#[tauri::command]
+async fn get_ai_limits(deepseek_api_key: Option<String>) -> Vec<Value> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let claude_exists = home.join(".claude").exists();
+    let codex_exists = home.join(".codex").exists();
+    let agy_exists = home.join(".gemini").join("antigravity").exists();
+    let opencode_exists = home.join(".local").join("share").join("opencode").exists() || home.join(".opencode").exists();
+
+    let mut deepseek_auth = false;
+    let mut deepseek_balance = String::from("No API Key");
+    if let Some(key) = deepseek_api_key.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(6))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        if let Ok(resp) = client
+            .get("https://api.deepseek.com/user/balance")
+            .bearer_auth(key)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                deepseek_auth = true;
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(infos) = body.get("balance_infos").and_then(|v| v.as_array()) {
+                        if let Some(first) = infos.first() {
+                            let cur = first.get("currency").and_then(|v| v.as_str()).unwrap_or("USD");
+                            let total = first.get("total_balance").and_then(|v| v.as_str()).unwrap_or("0");
+                            deepseek_balance = format!("{} {}", total, cur);
+                        }
+                    }
+                }
+            } else {
+                deepseek_balance = format!("HTTP {}", resp.status().as_u16());
+            }
+        }
+    }
+
+    vec![
+        json!({
+            "id": "claude",
+            "name": "Claude Code",
+            "installed": claude_exists,
+            "authenticated": claude_exists,
+            "planOrTier": if claude_exists { "Local Session" } else { "Not detected" },
+            "fiveHourPct": 0,
+            "sevenDayPct": 0,
+            "resetFiveHourText": "Auto",
+            "resetSevenDayText": "Weekly",
+            "tokensToday": 0,
+            "tokensAllTime": 0,
+            "costTodayUsd": 0.0,
+        }),
+        json!({
+            "id": "codex",
+            "name": "OpenAI Codex",
+            "installed": codex_exists,
+            "authenticated": codex_exists,
+            "planOrTier": if codex_exists { "Local Session" } else { "Not detected" },
+            "fiveHourPct": 0,
+            "sevenDayPct": 0,
+            "resetFiveHourText": "Auto",
+            "resetSevenDayText": "Weekly",
+            "tokensToday": 0,
+            "tokensAllTime": 0,
+            "costTodayUsd": 0.0,
+        }),
+        json!({
+            "id": "antigravity",
+            "name": "Antigravity",
+            "installed": agy_exists,
+            "authenticated": agy_exists,
+            "planOrTier": if agy_exists { "Workspace Active" } else { "Not detected" },
+            "fiveHourPct": 0,
+            "sevenDayPct": 0,
+            "resetFiveHourText": "5h window",
+            "resetSevenDayText": "7d window",
+            "tokensToday": 0,
+            "tokensAllTime": 0,
+            "costTodayUsd": 0.0,
+        }),
+        json!({
+            "id": "deepseek",
+            "name": "DeepSeek API",
+            "installed": deepseek_auth,
+            "authenticated": deepseek_auth,
+            "planOrTier": if deepseek_auth { "API Key Active" } else { "Add Key" },
+            "fiveHourPct": 0,
+            "sevenDayPct": 0,
+            "resetFiveHourText": "Pay-as-you-go",
+            "resetSevenDayText": "No expiry",
+            "tokensToday": 0,
+            "tokensAllTime": 0,
+            "costTodayUsd": 0.0,
+            "balanceText": deepseek_balance,
+        }),
+        json!({
+            "id": "opencode",
+            "name": "OpenCode",
+            "installed": opencode_exists,
+            "authenticated": opencode_exists,
+            "planOrTier": if opencode_exists { "Local Session" } else { "Not detected" },
+            "fiveHourPct": 0,
+            "sevenDayPct": 0,
+            "resetFiveHourText": "Auto",
+            "resetSevenDayText": "Weekly",
+            "tokensToday": 0,
+            "tokensAllTime": 0,
+            "costTodayUsd": 0.0,
+        }),
+    ]
+}
+
+#[tauri::command]
+fn cancel_media(state: tauri::State<Arc<AppState>>) -> Value {
+    state.media_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    json!({ "success": true })
+}
+
+#[tauri::command]
+async fn utility_media(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    payload: Value,
+) -> Result<Value, String> {
+    let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("video").to_string();
+    let dest_raw = payload.get("destination").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let dest_dir = if dest_raw.is_empty() {
+        dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        PathBuf::from(&dest_raw)
+    };
+    let _ = fs::create_dir_all(&dest_dir);
+
+    if url.is_empty() {
+        return Ok(json!({ "success": false, "error": "Missing URL or file path" }));
+    }
+
+    state.media_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    let cancel_flag = state.media_cancel.clone();
+    let app_clone = app.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let _ = app_clone.emit("media:progress", json!({ "percent": 10, "downloaded": 0, "total": 0 }));
+        let is_http = url.starts_with("http://") || url.starts_with("https://");
+
+        if !is_http && Path::new(&url).exists() {
+            let src_path = PathBuf::from(&url);
+            let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+            let ext = if mode == "audio" { "mp3" } else { "mp4" };
+            let out_path = dest_dir.join(format!("{}_converted.{}", stem, ext));
+            let mut cmd = hidden_cmd("ffmpeg");
+            cmd.args(["-y", "-i", &url]);
+            if mode == "audio" {
+                cmd.args(["-vn", "-ab", "192k"]);
+            }
+            cmd.arg(out_path.to_string_lossy().as_ref());
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let _ = app_clone.emit("media:progress", json!({ "percent": 100, "downloaded": 1, "total": 1 }));
+                    return json!({ "success": true, "outputPath": out_path.to_string_lossy(), "destination": dest_dir.to_string_lossy() });
+                }
+                Ok(out) => {
+                    return json!({ "success": false, "error": String::from_utf8_lossy(&out.stderr).to_string() });
+                }
+                Err(_) => {
+                    return json!({ "success": false, "error": "ffmpeg is required for local file conversion. Install via Winget Manager (Gyan.FFmpeg)." });
+                }
+            }
+        }
+
+        let out_template = dest_dir.join("%(title).120s.%(ext)s").to_string_lossy().to_string();
+        let mut cmd = hidden_cmd("yt-dlp");
+        cmd.args(["--newline", "--no-warnings", "-o", &out_template]);
+        if mode == "audio" {
+            cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+        } else {
+            cmd.args(["-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best"]);
+        }
+        cmd.arg(&url);
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(stdout) = child.stdout.take() {
+                    use std::io::BufRead;
+                    let reader = std::io::BufReader::new(stdout);
+                    for line in reader.lines().flatten() {
+                        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            let _ = child.kill();
+                            return json!({ "success": false, "error": "Cancelled" });
+                        }
+                        if let Some(pct_idx) = line.find('%') {
+                            let prefix = &line[..pct_idx];
+                            if let Some(num_str) = prefix.split_whitespace().last() {
+                                if let Ok(pct) = num_str.parse::<f64>() {
+                                    let _ = app_clone.emit("media:progress", json!({ "percent": pct.round() as u32, "downloaded": 0, "total": 0 }));
+                                }
+                            }
+                        }
+                    }
+                }
+                let status = child.wait();
+                let ok = status.map(|s| s.success()).unwrap_or(false);
+                if ok {
+                    let _ = app_clone.emit("media:progress", json!({ "percent": 100, "downloaded": 1, "total": 1 }));
+                    json!({ "success": true, "outputPath": dest_dir.to_string_lossy(), "destination": dest_dir.to_string_lossy() })
+                } else {
+                    json!({ "success": false, "error": "yt-dlp failed to download this URL. Ensure yt-dlp & ffmpeg are installed (available in Winget Manager)." })
+                }
+            }
+            Err(_) => json!({ "success": false, "error": "yt-dlp not found. Install yt-dlp & ffmpeg from Winget Manager (yt-dlp.yt-dlp)." }),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(res)
+}
+
+#[tauri::command]
+fn convert_images(req: Value) -> Vec<Value> {
+    let paths: Vec<String> = req
+        .get("paths")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let format_str = req.get("format").and_then(|v| v.as_str()).unwrap_or("png").to_lowercase();
+    let quality = req.get("quality").and_then(|v| v.as_u64()).unwrap_or(85).clamp(1, 100) as u8;
+    let width = req.get("width").and_then(|v| v.as_u64()).map(|v| v as u32);
+    let height = req.get("height").and_then(|v| v.as_u64()).map(|v| v as u32);
+
+    paths
+        .into_iter()
+        .map(|src| {
+            let src_path = PathBuf::from(&src);
+            let name = src_path.file_name().and_then(|s| s.to_str()).unwrap_or(&src).to_string();
+            let orig_size = fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+            let ext = if format_str == "jpeg" { "jpg" } else { format_str.as_str() };
+            let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("converted");
+            let parent = src_path.parent().unwrap_or_else(|| Path::new("."));
+            let out_path = parent.join(format!("{}_converted.{}", stem, ext));
+
+            match image::open(&src_path) {
+                Ok(mut img) => {
+                    if width.is_some() || height.is_some() {
+                        let tw = width.unwrap_or(img.width());
+                        let th = height.unwrap_or(img.height());
+                        img = img.resize_exact(tw.max(1), th.max(1), image::imageops::FilterType::Lanczos3);
+                    }
+                    let save_res = match ext {
+                        "jpg" | "jpeg" => {
+                            let mut f = match fs::File::create(&out_path) {
+                                Ok(f) => f,
+                                Err(e) => return json!({ "sourcePath": src, "outputPath": "", "name": name, "originalSize": orig_size, "convertedSize": 0, "success": false, "error": e.to_string() }),
+                            };
+                            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, quality);
+                            enc.encode_image(&img.to_rgb8()).map_err(|e| e.to_string())
+                        }
+                        "webp" => img.save_with_format(&out_path, image::ImageFormat::WebP).map_err(|e| e.to_string()),
+                        "ico" => img.save_with_format(&out_path, image::ImageFormat::Ico).map_err(|e| e.to_string()),
+                        "bmp" => img.save_with_format(&out_path, image::ImageFormat::Bmp).map_err(|e| e.to_string()),
+                        "tiff" => img.save_with_format(&out_path, image::ImageFormat::Tiff).map_err(|e| e.to_string()),
+                        _ => img.save_with_format(&out_path, image::ImageFormat::Png).map_err(|e| e.to_string()),
+                    };
+                    match save_res {
+                        Ok(_) => {
+                            let conv_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                            json!({
+                                "sourcePath": src,
+                                "outputPath": out_path.to_string_lossy(),
+                                "name": name,
+                                "originalSize": orig_size,
+                                "convertedSize": conv_size,
+                                "success": true
+                            })
+                        }
+                        Err(e) => json!({ "sourcePath": src, "outputPath": "", "name": name, "originalSize": orig_size, "convertedSize": 0, "success": false, "error": e }),
+                    }
+                }
+                Err(e) => json!({ "sourcePath": src, "outputPath": "", "name": name, "originalSize": orig_size, "convertedSize": 0, "success": false, "error": e.to_string() }),
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn run_screen_ocr(req: Value) -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        let tmp = std::env::temp_dir().join(format!("qa-ocr-{}.png", now_ms()));
+        let mut cleanup = false;
+        let img_path = if let Some(data_url) = req.get("imageDataUrl").and_then(|v| v.as_str()) {
+            let b64 = data_url.split(',').nth(1).unwrap_or(data_url);
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                let _ = fs::write(&tmp, bytes);
+                cleanup = true;
+                tmp.to_string_lossy().to_string()
+            } else {
+                String::new()
+            }
+        } else if let Some(p) = req.get("filePath").and_then(|v| v.as_str()) {
+            p.to_string()
+        } else {
+            String::new()
+        };
+
+        if img_path.is_empty() || !Path::new(&img_path).exists() {
+            return json!({ "success": false, "error": "No valid image supplied for OCR" });
+        }
+
+        let esc = img_path.replace('\'', "''");
+        let script = format!(
+            "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Runtime.WindowsRuntime; [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]|Out-Null; [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]|Out-Null; [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]|Out-Null; $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods()|?{{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'}})[0]; function Await($op,$t){{$asTask.MakeGenericMethod($t).Invoke($null,@($op)).GetAwaiter().GetResult()}}; $f = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{}')) ([Windows.Storage.StorageFile]); $s = Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); $d = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); $b = Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); $r = Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]); $r.Text",
+            esc
+        );
+        let res = hidden_cmd("powershell").args(["-NoProfile", "-Command", &script]).output();
+        if cleanup {
+            let _ = fs::remove_file(&tmp);
+        }
+        if let Ok(out) = res {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return json!({ "success": true, "text": text });
+            }
+            return json!({ "success": false, "error": String::from_utf8_lossy(&out.stderr).to_string() });
+        }
+    }
+    json!({ "success": false, "error": "OCR unavailable" })
+}
+
+#[tauri::command]
+fn execute_ocr_post_action(text: String, post_action: String) -> Value {
+    if post_action == "copy" || post_action.is_empty() {
+        let _ = copy_clipboard_item(text);
+    }
+    json!({ "success": true })
+}
+
+#[tauri::command]
+fn utility_start_server(state: tauri::State<Arc<AppState>>, folder: String) -> Value {
+    utility_stop_server(state.clone());
+    let root = PathBuf::from(&folder);
+    if !root.is_dir() {
+        return json!({ "success": false, "error": "Invalid directory" });
+    }
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(e) => return json!({ "success": false, "error": e.to_string() }),
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let _ = listener.set_nonblocking(true);
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *lock_safe(&state.folder_server_stop) = Some(stop_flag.clone());
+
+    std::thread::spawn(move || {
+        while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let raw_path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let clean = url::form_urlencoded::parse(raw_path.trim_start_matches('/').as_bytes())
+                        .map(|(k, _)| k.to_string())
+                        .collect::<Vec<_>>()
+                        .join("");
+                    let rel = if raw_path == "/quickapps" || raw_path == "/" {
+                        String::new()
+                    } else {
+                        raw_path.trim_start_matches('/').split('?').next().unwrap_or("").replace("%20", " ")
+                    };
+                    let target = if rel.is_empty() { root.clone() } else { root.join(&rel) };
+                    if target.is_file() {
+                        if let Ok(bytes) = fs::read(&target) {
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(&bytes);
+                        }
+                    } else {
+                        let mut links = String::new();
+                        if let Ok(entries) = fs::read_dir(&root) {
+                            for e in entries.flatten() {
+                                let fname = e.file_name().to_string_lossy().to_string();
+                                links.push_str(&format!("<li><a href=\"/{}\">{}</a></li>", fname, fname));
+                            }
+                        }
+                        let _ = clean;
+                        let html = format!("<!doctype html><html><body style=\"font-family:sans-serif;background:#0b0b0f;color:#eee;padding:24px\"><h2>FolderView: {}</h2><ul>{}</ul></body></html>", root.display(), links);
+                        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", html.len(), html);
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(60)),
+            }
+        }
+    });
+
+    json!({ "success": true, "url": format!("http://127.0.0.1:{}", port), "port": port })
+}
+
+#[tauri::command]
+fn utility_stop_server(state: tauri::State<Arc<AppState>>) -> Value {
+    if let Some(flag) = lock_safe(&state.folder_server_stop).take() {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    json!({ "success": true })
+}
+
+#[tauri::command]
+async fn fetch_fmhy_entries(_force_refresh: Option<bool>) -> Vec<Value> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let mut entries = Vec::new();
+    let sources = [
+        ("Streaming", "https://raw.githubusercontent.com/fmhy/FMHY/main/docs/video.md"),
+        ("Tools", "https://raw.githubusercontent.com/fmhy/FMHY/main/docs/internet-tools.md"),
+        ("AI", "https://raw.githubusercontent.com/fmhy/FMHY/main/docs/ai.md"),
+    ];
+    for (cat, url) in sources {
+        if let Ok(resp) = client.get(url).send().await {
+            if let Ok(md) = resp.text().await {
+                let mut section = cat.to_string();
+                for line in md.lines() {
+                    if line.starts_with("## ") {
+                        section = line.trim_start_matches('#').trim().to_string();
+                    } else if let (Some(l_start), Some(l_mid)) = (line.find('['), line.find("](")) {
+                        if let Some(l_end) = line[l_mid + 2..].find(')') {
+                            let title = line[l_start + 1..l_mid].trim();
+                            let link = line[l_mid + 2..l_mid + 2 + l_end].trim();
+                            if link.starts_with("http") && !title.is_empty() {
+                                let starred = line.contains("⭐") || line.contains("🌟");
+                                entries.push(json!({
+                                    "id": format!("fmhy-{}", entries.len()),
+                                    "title": title,
+                                    "url": link,
+                                    "category": cat,
+                                    "section": section,
+                                    "starred": starred,
+                                }));
+                                if entries.len() >= 300 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    entries
+}
+
+#[tauri::command]
+fn capture_url_screenshot(req: Value) -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        let target_url = req.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if target_url.is_empty() {
+            return json!({ "success": false, "error": "URL is required" });
+        }
+        let width = req.get("width").and_then(|v| v.as_u64()).unwrap_or(1280);
+        let height = req.get("height").and_then(|v| v.as_u64()).unwrap_or(800);
+        let tmp = std::env::temp_dir().join(format!("qa-urlshot-{}.png", now_ms()));
+        let edge_candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ];
+        if let Some(edge_bin) = edge_candidates.iter().find(|p| Path::new(p).exists()) {
+            let shot_arg = format!("--screenshot={}", tmp.to_string_lossy());
+            let size_arg = format!("--window-size={},{}", width, height);
+            let _ = hidden_cmd(edge_bin)
+                .args(["--headless=new", "--disable-gpu", "--hide-scrollbars", &shot_arg, &size_arg, &target_url])
+                .output();
+            if let Ok(bytes) = fs::read(&tmp) {
+                let _ = fs::remove_file(&tmp);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                return json!({ "success": true, "dataUrl": format!("data:image/png;base64,{}", b64) });
+            }
+        }
+    }
+    json!({ "success": false, "error": "Headless Edge screenshot failed" })
+}
+
+#[tauri::command]
+async fn music_import_playlist_url(url: String) -> Value {
+    let trimmed = url.trim().to_string();
+    if trimmed.is_empty() {
+        return Value::Null;
+    }
+    let out = tokio::task::spawn_blocking(move || {
+        hidden_cmd("yt-dlp")
+            .args(["--flat-playlist", "-J", "--no-warnings", &trimmed])
+            .output()
+    })
+    .await
+    .ok()
+    .and_then(|r| r.ok());
+
+    if let Some(o) = out {
+        if o.status.success() {
+            if let Ok(parsed) = serde_json::from_slice::<Value>(&o.stdout) {
+                let title = parsed.get("title").and_then(|v| v.as_str()).unwrap_or("Imported Playlist").to_string();
+                let tracks: Vec<Value> = parsed
+                    .get("entries")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .take(60)
+                            .enumerate()
+                            .map(|(i, e)| {
+                                json!({
+                                    "id": format!("yt-{}", i),
+                                    "title": e.get("title").and_then(|v| v.as_str()).unwrap_or("Track"),
+                                    "artist": e.get("uploader").and_then(|v| v.as_str()).unwrap_or("YouTube"),
+                                    "url": e.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                                    "duration": e.get("duration").and_then(|v| v.as_u64()).unwrap_or(0),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return json!({
+                    "id": format!("pl-{}", now_ms()),
+                    "name": title,
+                    "source": "youtube",
+                    "tracks": tracks,
+                });
+            }
+        }
+    }
+    Value::Null
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
@@ -1607,6 +2206,8 @@ pub fn run() {
                 edge_position: Mutex::new("right".to_string()),
                 edge_panel_size: Mutex::new("medium".to_string()),
                 edge_panel_alignment: Mutex::new("center".to_string()),
+                media_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                folder_server_stop: Mutex::new(None),
             });
             app.manage(shared.clone());
 
@@ -1617,14 +2218,14 @@ pub fn run() {
                 position_top_notch(&notch, 424, 44);
             }
             if let Some(edge) = app.get_webview_window("edge") {
-                position_edge_window(&edge, "right", "medium", "center", 290);
+                position_edge_window(&edge, "right", "medium", "center", 270);
             }
             if let Some(center) = app.get_webview_window("center") {
                 let _ = center.set_size(LogicalSize::new(840.0, 690.0));
                 let _ = center.center();
-                disable_system_border(&center);
+                disable_system_border(&center, true);
                 let _ = center.show();
-                disable_system_border(&center);
+                disable_system_border(&center, true);
                 let _ = center.set_focus();
                 let center_clone = center.clone();
                 center.on_window_event(move |event| {
@@ -1640,7 +2241,7 @@ pub fn run() {
             let state_for_edge = shared.clone();
             std::thread::spawn(move || {
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(220));
+                    std::thread::sleep(std::time::Duration::from_millis(160));
                     if let Ok(cursor) = handle_for_edge.cursor_position() {
                         if let Some(edge) = handle_for_edge.get_webview_window("edge") {
                             if edge.is_visible().unwrap_or(false) {
@@ -1654,17 +2255,17 @@ pub fn run() {
                                 let in_y = cursor.y >= work.position.y as f64
                                     && cursor.y <= (work.position.y + work.size.height as i32) as f64;
                                 let at_edge = if side == "left" {
-                                    cursor.x <= (work.position.x + 5) as f64
+                                    cursor.x <= (work.position.x + 14) as f64
                                 } else {
-                                    cursor.x >= (work.position.x + work.size.width as i32 - 5) as f64
+                                    cursor.x >= (work.position.x + work.size.width as i32 - 14) as f64
                                 };
                                 if in_y && at_edge {
                                     let h = handle_for_edge.clone();
                                     let _ = handle_for_edge.run_on_main_thread(move || {
                                         if let Some(e) = h.get_webview_window("edge") {
-                                            position_edge_window(&e, &side, &psize, &palign, 290);
+                                            position_edge_window(&e, &side, &psize, &palign, 270);
                                             let _ = e.show();
-                                            position_edge_window(&e, &side, &psize, &palign, 290);
+                                            position_edge_window(&e, &side, &psize, &palign, 270);
                                             let _ = e.emit("edgedrop:edge-hover", true);
                                         }
                                     });
@@ -1786,6 +2387,18 @@ pub fn run() {
             utility_list_files,
             utility_file_operation,
             utility_zip,
+            utility_start_server,
+            utility_stop_server,
+            utility_media,
+            cancel_media,
+            convert_images,
+            run_screen_ocr,
+            execute_ocr_post_action,
+            list_desktop_capture_sources,
+            get_ai_limits,
+            fetch_fmhy_entries,
+            capture_url_screenshot,
+            music_import_playlist_url,
             spacehog_scan,
             spacehog_trash,
             pinboard_inspect,

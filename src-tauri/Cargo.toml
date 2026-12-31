@@ -26,6 +26,8 @@ url = "2"
 walkdir = "2"
 base64 = "0.22"
 chrono = "0.4"
+rfd = "0.15"
+image = "0.25"
 
 [profile.release]
 codegen-units = 1
