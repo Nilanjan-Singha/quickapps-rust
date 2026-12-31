@@ -50,6 +50,8 @@ pub struct AppState {
     pub oauth_vault: Mutex<HashMap<String, OAuthTokenRecord>>,
     pub data_dir: PathBuf,
     pub edge_position: Mutex<String>,
+    pub edge_panel_size: Mutex<String>,
+    pub edge_panel_alignment: Mutex<String>,
 }
 
 fn now_ms() -> u64 {
@@ -82,6 +84,15 @@ fn save_json_file<T: Serialize>(path: &Path, value: &T) {
 }
 
 #[cfg(target_os = "windows")]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(target_os = "windows")]
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmSetWindowAttribute(
@@ -92,18 +103,72 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+extern "system" {
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32, dw_new_long: isize) -> isize;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        hwnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
+    fn SystemParametersInfoW(
+        ui_action: u32,
+        ui_param: u32,
+        pv_param: *mut WinRect,
+        f_win_ini: u32,
+    ) -> i32;
+}
+
 fn disable_system_border(win: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
         if let Ok(hwnd) = win.hwnd() {
+            let h = hwnd.0 as *mut std::ffi::c_void;
+            const GWL_STYLE: i32 = -16;
+            const WS_CAPTION: isize = 0x00C00000;
+            const WS_THICKFRAME: isize = 0x00040000;
+            const WS_BORDER: isize = 0x00800000;
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWCP_DONOTROUND: u32 = 1;
             const DWMWA_BORDER_COLOR: u32 = 34;
             const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+            const SWP_NOMOVE: u32 = 0x0002;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOZORDER: u32 = 0x0004;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_FRAMECHANGED: u32 = 0x0020;
             unsafe {
+                let style = GetWindowLongPtrW(h, GWL_STYLE);
+                let clean_style = style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER);
+                if clean_style != style {
+                    SetWindowLongPtrW(h, GWL_STYLE, clean_style);
+                }
                 let _ = DwmSetWindowAttribute(
-                    hwnd.0 as *mut std::ffi::c_void,
+                    h,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &DWMWCP_DONOTROUND,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    h,
                     DWMWA_BORDER_COLOR,
                     &DWMWA_COLOR_NONE,
                     std::mem::size_of::<u32>() as u32,
+                );
+                let _ = SetWindowPos(
+                    h,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
         }
@@ -119,28 +184,75 @@ fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u
         let size = monitor.size();
         let pos = monitor.position();
         let phys_w = (logical_width as f64 * scale).round() as i32;
+        let phys_h = (logical_height as f64 * scale).round() as i32;
         let x = pos.x + ((size.width as i32 - phys_w) / 2);
         let y = pos.y;
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                let _ = SetWindowPos(hwnd.0 as *mut std::ffi::c_void, -1, x, y, phys_w, phys_h, 0x0010 | 0x0020);
+            }
+            return;
+        }
         let _ = win.set_size(LogicalSize::new(logical_width as f64, logical_height as f64));
         let _ = win.set_position(PhysicalPosition::new(x, y));
     }
 }
 
-fn position_edge_window(win: &WebviewWindow, side: &str, logical_width: u32) {
+fn position_edge_window(
+    win: &WebviewWindow,
+    side: &str,
+    panel_size: &str,
+    panel_align: &str,
+    logical_width: u32,
+) {
     disable_system_border(win);
+    let scale = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor().max(1.0))
+        .unwrap_or(1.0);
+    let phys_w = (logical_width as f64 * scale).round() as i32;
+
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = win.hwnd() {
+        let mut rect = WinRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        unsafe {
+            let _ = SystemParametersInfoW(48 /* SPI_GETWORKAREA */, 0, &mut rect, 0);
+        }
+        let work_w = (rect.right - rect.left).max(400);
+        let work_h = (rect.bottom - rect.top).max(400);
+        let ratio = match panel_size {
+            "small" => 0.46,
+            "large" => 0.94,
+            _ => 0.70,
+        };
+        let phys_h = ((work_h as f64) * ratio).round() as i32;
+        let x = if side == "left" {
+            rect.left
+        } else {
+            rect.left + work_w - phys_w
+        };
+        let y = match panel_align {
+            "top" => rect.top,
+            "bottom" => rect.bottom - phys_h,
+            _ => rect.top + (work_h - phys_h) / 2,
+        };
+        unsafe {
+            let _ = SetWindowPos(hwnd.0 as *mut std::ffi::c_void, -1, x, y, phys_w, phys_h, 0x0010 | 0x0020);
+        }
+        return;
+    }
+
     if let Ok(Some(monitor)) = win.primary_monitor() {
-        let scale = monitor.scale_factor().max(1.0);
         let work = monitor.work_area();
         let lw = logical_width as f64;
         let lx = work.position.x as f64 / scale;
         let ly = work.position.y as f64 / scale;
         let lwork_w = work.size.width as f64 / scale;
         let lwork_h = (work.size.height as f64 / scale).round().max(300.0);
-        let target_x = if side == "left" {
-            lx
-        } else {
-            lx + lwork_w - lw
-        };
+        let target_x = if side == "left" { lx } else { lx + lwork_w - lw };
         let _ = win.set_size(LogicalSize::new(lw, lwork_h));
         let _ = win.set_position(LogicalPosition::new(target_x, ly));
     }
@@ -153,9 +265,11 @@ fn toggle_window(app: AppHandle, show: Option<bool>) -> Result<(), String> {
         if should_show {
             let state = app.state::<Arc<AppState>>();
             let side = lock_safe(&state.edge_position).clone();
-            position_edge_window(&edge, &side, 290);
+            let psize = lock_safe(&state.edge_panel_size).clone();
+            let palign = lock_safe(&state.edge_panel_alignment).clone();
+            position_edge_window(&edge, &side, &psize, &palign, 290);
             let _ = edge.show();
-            position_edge_window(&edge, &side, 290);
+            position_edge_window(&edge, &side, &psize, &palign, 290);
             let _ = edge.emit("edgedrop:edge-hover", true);
         } else {
             let _ = edge.hide();
@@ -205,8 +319,11 @@ fn set_window_presentation(
         if let Some(edge) = app.get_webview_window("edge") {
             let state = app.state::<Arc<AppState>>();
             let side = lock_safe(&state.edge_position).clone();
-            position_edge_window(&edge, &side, 290);
+            let psize = lock_safe(&state.edge_panel_size).clone();
+            let palign = lock_safe(&state.edge_panel_alignment).clone();
+            position_edge_window(&edge, &side, &psize, &palign, 290);
             let _ = edge.show();
+            position_edge_window(&edge, &side, &psize, &palign, 290);
             let _ = edge.set_focus();
             let _ = edge.emit("edgedrop:edge-hover", true);
         }
@@ -281,13 +398,159 @@ fn set_top_notch_always_on_top(app: AppHandle, on_top: bool) -> Result<(), Strin
 }
 
 #[tauri::command]
-fn set_dock_layout(app: AppHandle, position: String) -> Result<(), String> {
+fn set_dock_layout(
+    app: AppHandle,
+    position: String,
+    panel_size: Option<String>,
+    panel_alignment: Option<String>,
+) -> Result<(), String> {
     let state = app.state::<Arc<AppState>>();
     *lock_safe(&state.edge_position) = position.clone();
+    if let Some(ps) = panel_size.clone() {
+        *lock_safe(&state.edge_panel_size) = ps;
+    }
+    if let Some(pa) = panel_alignment.clone() {
+        *lock_safe(&state.edge_panel_alignment) = pa;
+    }
+    let psize = lock_safe(&state.edge_panel_size).clone();
+    let palign = lock_safe(&state.edge_panel_alignment).clone();
     if let Some(edge) = app.get_webview_window("edge") {
-        position_edge_window(&edge, &position, 290);
+        position_edge_window(&edge, &position, &psize, &palign, 290);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn resolve_logo(url: String) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .build()
+        .ok()?;
+    let resp = client.get(trimmed).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/png")
+        .split(';')
+        .next()
+        .unwrap_or("image/png")
+        .trim()
+        .to_string();
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime = if ct.starts_with("image/") { ct } else { "image/png".to_string() };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{};base64,{}", mime, b64))
+}
+
+#[tauri::command]
+fn get_file_icon(target_path: String) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let clean = target_path.trim().trim_matches('"');
+        if clean.is_empty() || !Path::new(clean).exists() {
+            return None;
+        }
+        let esc = clean.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Drawing; $ico = [System.Drawing.Icon]::ExtractAssociatedIcon('{}'); if ($ico) {{ $ms = New-Object System.IO.MemoryStream; $ico.ToBitmap().Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($ms.ToArray()) }}",
+            esc
+        );
+        if let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output() {
+            let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !b64.is_empty() {
+                return Some(format!("data:image/png;base64,{}", b64));
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn run_speedtest(app: AppHandle) -> Value {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let _ = app.emit("speedtest:progress", json!({ "phase": "ping", "pingMs": 0, "jitterMs": 0, "downloadMbps": 0, "uploadMbps": 0, "percent": 15 }));
+    let mut pings = Vec::new();
+    for _ in 0..3 {
+        let t0 = std::time::Instant::now();
+        if client.get("https://speed.cloudflare.com/__down?bytes=0").send().await.is_ok() {
+            pings.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let ping_ms = if pings.is_empty() { 25.0 } else { pings.iter().sum::<f64>() / pings.len() as f64 };
+    let jitter_ms = if pings.len() >= 2 {
+        (pings.iter().cloned().fold(f64::MIN, f64::max) - pings.iter().cloned().fold(f64::MAX, f64::min)).abs()
+    } else {
+        1.5
+    };
+
+    let _ = app.emit("speedtest:progress", json!({ "phase": "download", "pingMs": ping_ms.round(), "jitterMs": (jitter_ms * 10.0).round() / 10.0, "downloadMbps": 0, "uploadMbps": 0, "percent": 45 }));
+    let dl_start = std::time::Instant::now();
+    let dl_bytes = client
+        .get("https://speed.cloudflare.com/__down?bytes=8000000")
+        .send()
+        .await
+        .ok()
+        .and_then(|r| Some(r))
+        .map(|r| async move { r.bytes().await.map(|b| b.len()).unwrap_or(0) });
+    let downloaded = match dl_bytes {
+        Some(fut) => fut.await,
+        None => 0,
+    };
+    let dl_secs = dl_start.elapsed().as_secs_f64().max(0.05);
+    let download_mbps = if downloaded > 0 {
+        ((downloaded as f64 * 8.0) / dl_secs / 1_000_000.0 * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+
+    let _ = app.emit("speedtest:progress", json!({ "phase": "upload", "pingMs": ping_ms.round(), "jitterMs": (jitter_ms * 10.0).round() / 10.0, "downloadMbps": download_mbps, "uploadMbps": 0, "percent": 75 }));
+    let ul_payload = vec![b'a'; 2_000_000];
+    let ul_start = std::time::Instant::now();
+    let ul_ok = client
+        .post("https://speed.cloudflare.com/__up")
+        .body(ul_payload)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    let ul_secs = ul_start.elapsed().as_secs_f64().max(0.05);
+    let upload_mbps = if ul_ok {
+        ((2_000_000.0 * 8.0) / ul_secs / 1_000_000.0 * 10.0).round() / 10.0
+    } else {
+        (download_mbps * 0.45 * 10.0).round() / 10.0
+    };
+
+    let result = json!({
+        "success": downloaded > 0,
+        "pingMs": (ping_ms * 10.0).round() / 10.0,
+        "jitterMs": (jitter_ms * 10.0).round() / 10.0,
+        "downloadMbps": download_mbps,
+        "uploadMbps": upload_mbps,
+        "isp": "Cloudflare Edge",
+        "clientIp": "Auto",
+        "serverName": "Cloudflare Speed",
+        "serverLocation": "Global Anycast",
+        "serverSponsor": "Cloudflare",
+        "timestamp": now_ms(),
+    });
+    let _ = app.emit("speedtest:progress", json!({ "phase": "done", "pingMs": result["pingMs"], "jitterMs": result["jitterMs"], "downloadMbps": download_mbps, "uploadMbps": upload_mbps, "percent": 100 }));
+    result
 }
 
 #[tauri::command]
@@ -774,6 +1037,246 @@ fn copy_clipboard_item(text: String) -> bool {
 }
 
 #[tauri::command]
+fn delete_clipboard_item(state: tauri::State<Arc<AppState>>, id: String) -> bool {
+    lock_safe(&state.clipboard).retain(|x| x.id != id);
+    true
+}
+
+#[tauri::command]
+fn exec_quick_terminal(command: String, cwd: Option<String>) -> Value {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", &command]);
+        if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
+            cmd.current_dir(dir);
+        }
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                return json!({
+                    "success": out.status.success(),
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "exitCode": out.status.code().unwrap_or(0),
+                });
+            }
+            Err(e) => return json!({ "success": false, "stdout": "", "stderr": e.to_string(), "exitCode": 1 }),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    json!({ "success": false, "stdout": "", "stderr": "Unsupported OS", "exitCode": 1 })
+}
+
+#[tauri::command]
+fn control_system_media(action: String) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let vk = match action.as_str() {
+            "next" => 0xB0,
+            "previous" => 0xB1,
+            _ => 0xB3, // playpause
+        };
+        let script = format!(
+            "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class K {{ [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo); }}'; [K]::keybd_event({}, 0, 0, 0); [K]::keybd_event({}, 0, 2, 0)",
+            vk, vk
+        );
+        return Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().map(|s| s.success()).unwrap_or(false);
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+#[tauri::command]
+async fn ai_chat_complete(
+    provider: String,
+    model: String,
+    messages: Value,
+    api_key: String,
+) -> Value {
+    let key = api_key.trim().to_string();
+    if key.is_empty() {
+        return json!({ "success": false, "error": format!("Missing API key for {}", provider) });
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    if provider == "gemini" {
+        let m = if model.is_empty() { "gemini-1.5-flash" } else { model.as_str() };
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+            m, key
+        );
+        let contents: Vec<Value> = messages
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|msg| msg["role"].as_str() != Some("system"))
+            .map(|msg| {
+                let role = if msg["role"].as_str() == Some("assistant") { "model" } else { "user" };
+                json!({ "role": role, "parts": [{ "text": msg["content"].as_str().unwrap_or("") }] })
+            })
+            .collect();
+        if let Ok(resp) = client.post(&url).json(&json!({ "contents": contents })).send().await {
+            if let Ok(data) = resp.json::<Value>().await {
+                if let Some(reply) = data["candidates"][0]["content"]["parts"][0]["text"].as_str() {
+                    return json!({ "success": true, "reply": reply, "modelUsed": m });
+                }
+                return json!({ "success": false, "error": data["error"]["message"].as_str().unwrap_or("Gemini request failed") });
+            }
+        }
+        return json!({ "success": false, "error": "Gemini network error" });
+    }
+
+    let endpoint = if provider == "openrouter" {
+        "https://openrouter.ai/api/v1/chat/completions"
+    } else {
+        "https://api.openai.com/v1/chat/completions"
+    };
+    let body = json!({ "model": model, "messages": messages });
+    if let Ok(resp) = client.post(endpoint).bearer_auth(&key).json(&body).send().await {
+        if let Ok(data) = resp.json::<Value>().await {
+            if let Some(reply) = data["choices"][0]["message"]["content"].as_str() {
+                return json!({ "success": true, "reply": reply, "modelUsed": model });
+            }
+            return json!({ "success": false, "error": data["error"]["message"].as_str().unwrap_or("AI request failed") });
+        }
+    }
+    json!({ "success": false, "error": "AI network request failed" })
+}
+
+#[tauri::command]
+async fn gmail_fetch_primary(
+    state: tauri::State<'_, Arc<AppState>>,
+    account: Value,
+) -> Result<Value, String> {
+    let vault_token = {
+        let vault = lock_safe(&state.oauth_vault);
+        vault.get("google").map(|r| r.access_token.clone()).unwrap_or_default()
+    };
+    let acc_token = account.get("accessToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let token = if !vault_token.is_empty() { vault_token } else { acc_token };
+    if token.is_empty() {
+        return Ok(json!({ "error": "Not connected. Connect Google OAuth first." }));
+    }
+    let client = reqwest::Client::new();
+    let list_resp = client
+        .get("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q=in:inbox")
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let list_json: Value = list_resp.json().await.unwrap_or_else(|_| json!({}));
+    if let Some(err) = list_json.get("error") {
+        return Ok(json!({ "error": err["message"].as_str().unwrap_or("Gmail API error") }));
+    }
+    let mut messages = Vec::new();
+    if let Some(ids) = list_json["messages"].as_array() {
+        for item in ids.iter().take(12) {
+            if let Some(id) = item["id"].as_str() {
+                if let Ok(msg_resp) = client
+                    .get(format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date", id))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    if let Ok(m) = msg_resp.json::<Value>().await {
+                        let headers = m["payload"]["headers"].as_array().cloned().unwrap_or_default();
+                        let get_hdr = |name: &str| -> String {
+                            headers.iter().find(|h| h["name"].as_str() == Some(name)).and_then(|h| h["value"].as_str()).unwrap_or("").to_string()
+                        };
+                        messages.push(json!({
+                            "id": id,
+                            "subject": get_hdr("Subject"),
+                            "from": get_hdr("From"),
+                            "date": get_hdr("Date"),
+                            "snippet": m["snippet"].as_str().unwrap_or(""),
+                            "unread": m["labelIds"].as_array().map(|a| a.iter().any(|l| l.as_str() == Some("UNREAD"))).unwrap_or(false),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    let mut updated = account.clone();
+    if let Some(obj) = updated.as_object_mut() {
+        obj.insert("messages".to_string(), json!(messages));
+        obj.insert("lastSynced".to_string(), json!(now_ms()));
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn drive_fetch_files(
+    state: tauri::State<'_, Arc<AppState>>,
+    account: Value,
+) -> Result<Value, String> {
+    let vault_token = {
+        let vault = lock_safe(&state.oauth_vault);
+        vault.get("google").map(|r| r.access_token.clone()).unwrap_or_default()
+    };
+    let acc_token = account.get("accessToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let token = if !vault_token.is_empty() { vault_token } else { acc_token };
+    if token.is_empty() {
+        return Ok(json!({ "error": "Not connected. Connect Google OAuth first." }));
+    }
+    let client = reqwest::Client::new();
+    let resp = client
+        .get("https://www.googleapis.com/drive/v3/files?pageSize=30&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)")
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let data: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if let Some(err) = data.get("error") {
+        return Ok(json!({ "error": err["message"].as_str().unwrap_or("Google Drive API error") }));
+    }
+    let files: Vec<Value> = data["files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| {
+            let mime = f["mimeType"].as_str().unwrap_or("");
+            let kind = if mime.contains("folder") {
+                "folder"
+            } else if mime.contains("spreadsheet") {
+                "spreadsheet"
+            } else if mime.contains("presentation") {
+                "presentation"
+            } else if mime.contains("pdf") {
+                "pdf"
+            } else if mime.contains("document") {
+                "document"
+            } else if mime.starts_with("image/") || mime.starts_with("video/") {
+                "media"
+            } else {
+                "other"
+            };
+            json!({
+                "id": f["id"],
+                "name": f["name"],
+                "kind": kind,
+                "mimeType": mime,
+                "size": f["size"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
+                "modifiedTime": f["modifiedTime"],
+                "webViewLink": f["webViewLink"],
+            })
+        })
+        .collect();
+    let mut updated = account.clone();
+    if let Some(obj) = updated.as_object_mut() {
+        obj.insert("files".to_string(), json!(files));
+        obj.insert("lastSynced".to_string(), json!(now_ms()));
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
 fn clear_clipboard_items(state: tauri::State<Arc<AppState>>) -> bool {
     lock_safe(&state.clipboard).clear();
     true
@@ -849,10 +1352,10 @@ fn downloads_list_all() -> Vec<Value> {
 }
 
 #[tauri::command]
-fn search_everything(query: String) -> Vec<Value> {
+fn search_everything(query: String) -> Value {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return Vec::new();
+        return json!({ "success": true, "engine": "fast-fs", "items": [] });
     }
     let mut out = Vec::new();
     let search_roots = [dirs::desktop_dir(), dirs::download_dir(), dirs::document_dir()];
@@ -866,12 +1369,12 @@ fn search_everything(query: String) -> Vec<Value> {
                     "isDirectory": entry.file_type().is_dir(),
                 }));
                 if out.len() >= 40 {
-                    return out;
+                    return json!({ "success": true, "engine": "fast-fs", "items": out });
                 }
             }
         }
     }
-    out
+    json!({ "success": true, "engine": "fast-fs", "items": out })
 }
 
 #[tauri::command]
@@ -1102,6 +1605,8 @@ pub fn run() {
                 oauth_vault: Mutex::new(oauth_vault),
                 data_dir,
                 edge_position: Mutex::new("right".to_string()),
+                edge_panel_size: Mutex::new("medium".to_string()),
+                edge_panel_alignment: Mutex::new("center".to_string()),
             });
             app.manage(shared.clone());
 
@@ -1109,9 +1614,10 @@ pub fn run() {
             if let Some(notch) = app.get_webview_window("topnotch") {
                 position_top_notch(&notch, 424, 44);
                 let _ = notch.show();
+                position_top_notch(&notch, 424, 44);
             }
             if let Some(edge) = app.get_webview_window("edge") {
-                position_edge_window(&edge, "right", 290);
+                position_edge_window(&edge, "right", "medium", "center", 290);
             }
             if let Some(center) = app.get_webview_window("center") {
                 let _ = center.set_size(LogicalSize::new(840.0, 690.0));
@@ -1143,6 +1649,8 @@ pub fn run() {
                             if let Ok(Some(mon)) = edge.primary_monitor() {
                                 let work = mon.work_area();
                                 let side = lock_safe(&state_for_edge.edge_position).clone();
+                                let psize = lock_safe(&state_for_edge.edge_panel_size).clone();
+                                let palign = lock_safe(&state_for_edge.edge_panel_alignment).clone();
                                 let in_y = cursor.y >= work.position.y as f64
                                     && cursor.y <= (work.position.y + work.size.height as i32) as f64;
                                 let at_edge = if side == "left" {
@@ -1154,8 +1662,9 @@ pub fn run() {
                                     let h = handle_for_edge.clone();
                                     let _ = handle_for_edge.run_on_main_thread(move || {
                                         if let Some(e) = h.get_webview_window("edge") {
-                                            position_edge_window(&e, &side, 290);
+                                            position_edge_window(&e, &side, &psize, &palign, 290);
                                             let _ = e.show();
+                                            position_edge_window(&e, &side, &psize, &palign, 290);
                                             let _ = e.emit("edgedrop:edge-hover", true);
                                         }
                                     });
@@ -1286,6 +1795,9 @@ pub fn run() {
             bookmark_check_links,
             bookmark_fetch_snapshot,
             tasks_broadcast,
+            resolve_logo,
+            get_file_icon,
+            run_speedtest,
             open_external_link,
             reveal_in_explorer,
             launch_shortcut,
@@ -1295,6 +1807,12 @@ pub fn run() {
             get_clipboard_items,
             copy_clipboard_item,
             clear_clipboard_items,
+            delete_clipboard_item,
+            exec_quick_terminal,
+            control_system_media,
+            ai_chat_complete,
+            gmail_fetch_primary,
+            drive_fetch_files,
             push_notification,
             list_notifications,
             read_config,

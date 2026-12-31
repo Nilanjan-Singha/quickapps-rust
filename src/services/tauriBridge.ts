@@ -52,7 +52,11 @@ export function initTauriBridge(): void {
     getWindowPresentation: async () =>
       new URLSearchParams(window.location.search).get('presentation') === 'center' ? 'center' : 'edge',
     setEdgePosition: (position: 'left' | 'right') => invoke('set_dock_layout', { position }),
-    setDockLayout: (position: 'left' | 'right') => invoke('set_dock_layout', { position }),
+    setDockLayout: (
+      position: 'left' | 'right',
+      panelSize?: 'small' | 'medium' | 'large',
+      panelAlignment?: 'top' | 'center' | 'bottom'
+    ) => invoke('set_dock_layout', { position, panelSize, panelAlignment }),
     registerGlobalShortcut: async () => ({ success: true }),
     setTopNotchExpanded: (expanded: boolean) => invoke('set_top_notch_expanded', { expanded }),
     setTopNotchBounds: (width: number, height: number) => invoke('set_top_notch_bounds', { width, height }),
@@ -65,6 +69,10 @@ export function initTauriBridge(): void {
       return invoke('center_resize', { width, height });
     },
     centerFullscreen: (fullscreen?: boolean) => invoke('center_fullscreen', { fullscreen }),
+
+    // Logos & Icons
+    resolveLogo: (url: string) => invoke('resolve_logo', { url }),
+    getFileIcon: (targetPath: string) => invoke('get_file_icon', { targetPath }),
 
     // Files, Dialogs, Apps & Links
     selectFile: (opts?: { multiple?: boolean; title?: string }) =>
@@ -103,6 +111,21 @@ export function initTauriBridge(): void {
     setWallpaper: (filePath: string) => invoke('set_wallpaper', { filePath }),
 
     // Extension Backends in Rust
+    runSpeedtest: () => invoke('run_speedtest'),
+    onSpeedtestProgress: (cb: (p: any) => void) => listenTauriEvent('speedtest:progress', cb),
+    aiChatComplete: (req: { provider: string; model: string; messages: any[]; apiKey: string }) =>
+      invoke('ai_chat_complete', {
+        provider: req.provider,
+        model: req.model,
+        messages: req.messages,
+        apiKey: req.apiKey,
+      }),
+    execQuickTerminal: (command: string, cwd?: string) =>
+      invoke('exec_quick_terminal', { command, cwd }),
+    controlSystemMedia: (action: 'playpause' | 'next' | 'previous') =>
+      invoke('control_system_media', { action }),
+    getSystemMediaNow: async () => null,
+
     utilityListFiles: (folder: string) => invoke('utility_list_files', { folder }),
     utilityFileOperation: (payload: any) => invoke('utility_file_operation', { payload }),
     utilityZip: (payload: any) => invoke('utility_zip', { payload }),
@@ -116,11 +139,41 @@ export function initTauriBridge(): void {
     bookmarkCheckLinks: (urls: string[]) => invoke('bookmark_check_links', { urls }),
     bookmarkFetchSnapshot: (url: string) => invoke('bookmark_fetch_snapshot', { url }),
 
+    // Gmail & Drive (backed by Google OAuth Vault + Rust reqwest)
+    gmailConnectAccount: async (partition?: string, provider?: string) => {
+      const st = await invoke('oauth_status', { provider: 'google' });
+      if (st?.connected) {
+        return invoke('gmail_fetch_primary', {
+          account: { id: partition || 'google-main', provider: provider || 'google', email: st.email || 'Google Account', messages: [] },
+        });
+      }
+      return { error: 'Connect Google OAuth in Calendar first, or paste your Google OAuth token in the key drawer.' };
+    },
+    gmailFetchPrimary: (account: any) => invoke('gmail_fetch_primary', { account }),
+    gmailDisconnectAccount: async () => ({ success: true }),
+    driveConnectAccount: async (provider: string, partition?: string) => {
+      const st = await invoke('oauth_status', { provider: 'google' });
+      if (st?.connected) {
+        return invoke('drive_fetch_files', {
+          account: { id: partition || 'gdrive-main', provider: provider || 'gdrive', email: st.email || 'Google Drive', files: [] },
+        });
+      }
+      return { error: 'Connect Google OAuth in Calendar first, or paste your Google OAuth token in the key drawer.' };
+    },
+    driveFetchFiles: (account: any) => invoke('drive_fetch_files', { account }),
+    driveDisconnectAccount: async () => ({ success: true }),
+
     // System, Processes, Clipboard, Notifications
     getSystemInfo: () => invoke('get_system_info'),
     utilityProcesses: (query?: string) => invoke('list_processes', { query }),
     listProcesses: (query?: string) => invoke('list_processes', { query }),
     killProcess: (pid: number) => invoke('kill_process', { pid }),
+    clipboardList: () => invoke('get_clipboard_items'),
+    clipboardCaptureNow: () => invoke('get_clipboard_items'),
+    clipboardCopy: (text: string) => invoke('copy_clipboard_item', { text }),
+    clipboardClear: () => invoke('clear_clipboard_items'),
+    clipboardDelete: (id: string) => invoke('delete_clipboard_item', { id }),
+    clipboardTogglePin: async () => true,
     getClipboardItems: () => invoke('get_clipboard_items'),
     copyClipboardItem: (text: string) => invoke('copy_clipboard_item', { text }),
     clearClipboardItems: () => invoke('clear_clipboard_items'),
@@ -128,6 +181,8 @@ export function initTauriBridge(): void {
     listNotifications: () => invoke('list_notifications'),
     tasksBroadcast: (tasks: any[]) => invoke('tasks_broadcast', { tasks }),
     downloadsListAll: () => invoke('downloads_list_all'),
+    everythingSearch: (req: any) =>
+      invoke('search_everything', { query: typeof req === 'string' ? req : req?.query || '' }),
     searchEverything: (query: string) => invoke('search_everything', { query }),
 
     // OAuth & Integrations
