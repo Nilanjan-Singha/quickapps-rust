@@ -1,0 +1,33 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Search, MapPin, Cloud, Sun, CloudRain, Snowflake, Wind, Droplets, RefreshCw } from 'lucide-react';
+import { ExtensionComponentProps } from './types';
+interface Place { name:string; country:string; latitude:number; longitude:number }
+interface Forecast { current_weather:{temperature:number;windspeed:number;weathercode:number}; hourly:{time:string[];temperature_2m:number[];precipitation_probability:number[]}; daily:{time:string[];weathercode:number[];temperature_2m_max:number[];temperature_2m_min:number[]} }
+const WeatherIcon=({code,small=false}:{code:number;small?:boolean})=>{const cls=small?'w-4 h-4':'w-10 h-10';if(code===0)return <Sun className={cls+' text-amber-400'} />;if(code>=71)return <Snowflake className={cls+' text-sky-300'} />;if(code>=51)return <CloudRain className={cls+' text-sky-500'} />;return <Cloud className={cls+' text-slate-400'} />};
+export const WeatherExtension:React.FC<ExtensionComponentProps>=({onBack})=>{const [place,setPlace]=useState<Place|null>(null);const [query,setQuery]=useState('');const [forecast,setForecast]=useState<Forecast|null>(null);const [loading,setLoading]=useState(false);const [error,setError]=useState('');
+ const load=async(p:Place)=>{setLoading(true);setError('');try{const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&current_weather=true&hourly=temperature_2m,precipitation_probability&daily=weathercode,temperature_2m_max,temperature_2m_min&timezone=auto`);if(!r.ok)throw new Error('Forecast unavailable');setForecast(await r.json());localStorage.setItem('quickapps_ext_weather_place',JSON.stringify(p))}catch(e:any){setError(e.message||'Forecast unavailable')}finally{setLoading(false)}};
+ useEffect(()=>{
+  let active=true;
+  const useIpLocation=async()=>{
+   try{
+    const response=await fetch('https://ipapi.co/json/');
+    if(!response.ok)throw new Error('Location unavailable');
+    const data=await response.json();
+    if(active&&typeof data.latitude==='number'){
+     const p={name:data.city||'Current Location',country:data.country_name||'',latitude:data.latitude,longitude:data.longitude};
+     setPlace(p);setQuery(p.name);void load(p);
+    }else if(active)setError('Could not detect your PC location');
+   }catch{if(active)setError('Could not detect your PC location')}
+  };
+  if(navigator.geolocation){
+   navigator.geolocation.getCurrentPosition(
+    pos=>{if(!active)return;const p={name:'Current Location',country:'',latitude:pos.coords.latitude,longitude:pos.coords.longitude};setPlace(p);setQuery(p.name);void load(p)},
+    ()=>{void useIpLocation()},
+    {enableHighAccuracy:false,timeout:7000,maximumAge:300000}
+   );
+  }else void useIpLocation();
+  return()=>{active=false};
+ },[]);
+ const search=async(e:React.FormEvent)=>{e.preventDefault();if(!query.trim())return;setLoading(true);setError('');try{const r=await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query.trim())}&count=1&language=en&format=json`);const d=await r.json();if(!d.results?.length)throw new Error('Location not found');const p=d.results[0];const next={name:p.name,country:p.country||'',latitude:p.latitude,longitude:p.longitude};setPlace(next);await load(next)}catch(e:any){setError(e.message||'Search failed');setLoading(false)}};
+ return <div className="flex flex-col h-full overflow-hidden text-xs select-none"><div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0 whitespace-nowrap"><button type="button" title="Back to Extensions" onClick={onBack} className="inline-flex min-w-0 items-center gap-1.5 px-2 py-1 -ml-1 rounded-lg text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"><ArrowLeft className="w-4 h-4 shrink-0"/><span className="font-semibold text-xs truncate">Weather</span></button>{place&&<button type="button" title="Refresh weather" onClick={()=>void load(place)} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"><RefreshCw className={`w-3.5 h-3.5 ${loading?'animate-spin':''}`}/></button>}</div><div className="flex-1 overflow-y-auto p-3.5 space-y-2.5"><form onSubmit={search} className="flex gap-1.5"><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search city..." className="flex-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-black/[0.05] dark:border-white/[0.07] outline-none"/><button className="p-1.5 rounded-xl bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900 cursor-pointer"><Search className="w-3.5 h-3.5"/></button></form>{error&&<div className="p-2 rounded-xl bg-rose-500/10 text-rose-500 text-[10px]">{error}</div>} {forecast&&place&&<><div className="p-3 rounded-2xl bg-gradient-to-br from-sky-500/15 to-indigo-500/10 border border-sky-500/10"><div className="flex items-center justify-between"><div><div className="flex items-center gap-1 text-slate-500"><MapPin className="w-3 h-3"/><span className="text-[10px] font-semibold">{place.name}</span></div><div className="mt-1 text-3xl font-semibold text-slate-900 dark:text-white">{Math.round(forecast.current_weather.temperature)}°</div></div><WeatherIcon code={forecast.current_weather.weathercode}/></div><div className="grid grid-cols-2 gap-2 mt-2"><div className="flex items-center gap-1 text-[9px] text-slate-500"><Wind className="w-3 h-3"/> {forecast.current_weather.windspeed} km/h</div><div className="flex items-center gap-1 text-[9px] text-slate-500"><Droplets className="w-3 h-3"/> {forecast.hourly.precipitation_probability?.[0]??0}% rain</div></div></div><div><div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">7-day forecast</div><div className="space-y-1">{forecast.daily.time.map((day,i)=><div key={day} className="flex items-center p-2 rounded-xl bg-slate-100/70 dark:bg-zinc-900/60"><span className="w-16 font-semibold text-slate-700 dark:text-zinc-300">{i===0?'Today':new Date(day+'T12:00').toLocaleDateString(undefined,{weekday:'short'})}</span><div className="flex-1"><WeatherIcon code={forecast.daily.weathercode[i]} small/></div><span className="font-mono text-[10px] text-slate-500"><b className="text-slate-800 dark:text-zinc-100">{Math.round(forecast.daily.temperature_2m_max[i])}°</b> / {Math.round(forecast.daily.temperature_2m_min[i])}°</span></div>)}</div></div></>}{!forecast&&!loading&&!error&&<div className="py-10 text-center text-slate-400">Loading weather…</div>}</div></div>};
+export default WeatherExtension;

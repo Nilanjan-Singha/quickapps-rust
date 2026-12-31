@@ -1,0 +1,473 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Globe,
+  SlidersHorizontal,
+  Copy,
+  Download,
+  FolderOpen,
+  Check,
+  AlertCircle,
+  ArrowRight,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { ExtensionComponentProps } from './types';
+import { ScreenshotProviderMode } from '../types';
+import {
+  captureWebsiteScreenshot,
+  DEFAULT_SCREENSHOT_ENV,
+  playHapticSound,
+  revealInExplorer,
+  saveBinaryFile,
+} from '../services/electronService';
+
+interface ScreenshotHistoryItem {
+  id: string;
+  url: string;
+  dataUrl: string;
+  provider: 'screenshotscout' | 'screenshotbase';
+  failover: boolean;
+  createdAt: number;
+}
+
+interface EnvConfigState {
+  providerMode: ScreenshotProviderMode;
+  scoutAccessKey: string;
+  scoutSecretKey: string;
+  baseApiKey: string;
+}
+
+const STORAGE_ENV_KEY = 'quickapps_ext_urlscreenshot_env_v1';
+const STORAGE_HISTORY_KEY = 'quickapps_ext_urlscreenshot_history_v1';
+
+function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.split(',')[1] || '';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export const UrlScreenshotExtension: React.FC<ExtensionComponentProps> = ({
+  onBack,
+}) => {
+  const [urlInput, setUrlInput] = useState('');
+  const [fullPage, setFullPage] = useState(false);
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [showEnvConfig, setShowEnvConfig] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [lastSavedPath, setLastSavedPath] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [envConfig, setEnvConfig] = useState<EnvConfigState>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_ENV_KEY);
+      if (saved) {
+        return {
+          providerMode: 'auto',
+          ...DEFAULT_SCREENSHOT_ENV,
+          ...JSON.parse(saved),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      providerMode: 'auto',
+      ...DEFAULT_SCREENSHOT_ENV,
+    };
+  });
+
+  const [history, setHistory] = useState<ScreenshotHistoryItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_HISTORY_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_ENV_KEY, JSON.stringify(envConfig));
+    } catch {
+      // ignore
+    }
+  }, [envConfig]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 6)));
+    } catch {
+      // ignore
+    }
+  }, [history]);
+
+  const flashStatus = (msg: string) => {
+    setStatusMsg(msg);
+    setErrorMsg('');
+    setTimeout(() => {
+      setStatusMsg((curr) => (curr === msg ? '' : curr));
+    }, 2600);
+  };
+
+  const handleCapture = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanUrl = urlInput.trim();
+    if (!cleanUrl || isCapturing) return;
+
+    setIsCapturing(true);
+    setErrorMsg('');
+    setLastSavedPath(null);
+    playHapticSound('click');
+
+    try {
+      const res = await captureWebsiteScreenshot({
+        url: cleanUrl,
+        fullPage,
+        provider: envConfig.providerMode,
+        scoutAccessKey: envConfig.scoutAccessKey,
+        scoutSecretKey: envConfig.scoutSecretKey,
+        baseApiKey: envConfig.baseApiKey,
+      });
+
+      if (res.success && res.dataUrl) {
+        const entry: ScreenshotHistoryItem = {
+          id: `shot-${Date.now()}`,
+          url: /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `https://${cleanUrl}`,
+          dataUrl: res.dataUrl,
+          provider: res.usedProvider || 'screenshotscout',
+          failover: Boolean(res.failoverTriggered),
+          createdAt: Date.now(),
+        };
+        setHistory((prev) => [entry, ...prev].slice(0, 6));
+        playHapticSound('launch');
+        flashStatus(
+          res.failoverTriggered
+            ? `Captured via ${entry.provider === 'screenshotbase' ? 'ScreenshotBase' : 'ScreenshotScout'} (Failover)`
+            : `Captured via ${entry.provider === 'screenshotbase' ? 'ScreenshotBase' : 'ScreenshotScout'}`
+        );
+      } else {
+        setErrorMsg(res.error || 'Screenshot capture failed');
+      }
+    } finally {
+      setIsCapturing(false);
+    }
+  };
+
+  const handleCopyShot = async (item: ScreenshotHistoryItem) => {
+    playHapticSound('click');
+    try {
+      const resp = await fetch(item.dataUrl);
+      const blob = await resp.blob();
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+      } else {
+        await navigator.clipboard.writeText(item.url);
+      }
+      setCopiedId(item.id);
+      setTimeout(() => {
+        setCopiedId((curr) => (curr === item.id ? null : curr));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveShot = async (item: ScreenshotHistoryItem) => {
+    playHapticSound('click');
+    const host = item.url.replace(/^https?:\/\//i, '').replace(/[^a-zA-Z0-9.-]/g, '_').slice(0, 32);
+    const bytes = dataUrlToUint8Array(item.dataUrl);
+    const saved = await saveBinaryFile(`urlscreenshot_${host}_${Date.now()}.png`, bytes);
+    if (saved.success && saved.outputPath) {
+      setLastSavedPath(saved.outputPath);
+      flashStatus('Saved PNG to Downloads');
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden text-xs select-none">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0 whitespace-nowrap">
+        <button
+          type="button"
+          onClick={onBack}
+          title="Back to Extensions"
+          className="inline-flex min-w-0 items-center gap-1.5 px-2 py-1 -ml-1 rounded-lg text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <span className="font-semibold text-xs truncate">urlscreenshot</span>
+        </button>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Env Configure Button with Minimal Hover Tooltip */}
+          <div className="relative group z-20">
+            <button
+              type="button"
+              onClick={() => {
+                setShowEnvConfig((v) => !v);
+                playHapticSound('click');
+              }}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                showEnvConfig
+                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+            {/* Minimal Floating Tooltip */}
+            <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-8 w-52 p-2 rounded-xl bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-[10px] leading-snug shadow-lg z-50">
+              <div className="font-semibold">Dual API Failover</div>
+              <div className="opacity-80 mt-0.5">
+                Captures via ScreenshotScout (HMAC/Bearer) & auto-switches to ScreenshotBase if rate/quota limit is hit.
+              </div>
+            </div>
+          </div>
+
+          {history.length > 0 && (
+            <button
+              type="button"
+              title="Clear captures"
+              onClick={() => {
+                setHistory([]);
+                setLastSavedPath(null);
+                playHapticSound('click');
+              }}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+        {/* Env / API Configuration Drawer */}
+        {showEnvConfig && (
+          <div className="p-2.5 rounded-xl bg-white/80 dark:bg-zinc-900/70 border border-black/[0.06] dark:border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-slate-600 dark:text-zinc-300">
+                API & .env Configuration
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowEnvConfig(false)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Provider Priority Selector */}
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-zinc-800/80">
+              {(
+                [
+                  { id: 'auto', label: 'Auto Switch' },
+                  { id: 'scout', label: 'Scout 1st' },
+                  { id: 'base', label: 'Base 1st' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setEnvConfig((prev) => ({ ...prev, providerMode: opt.id }));
+                    playHapticSound('click');
+                  }}
+                  className={`py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                    envConfig.providerMode === opt.id
+                      ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-zinc-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="space-y-0.5">
+                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
+                  SCREENSHOTSCOUT_ACCESS_KEY
+                </label>
+                <input
+                  type="password"
+                  value={envConfig.scoutAccessKey}
+                  onChange={(e) =>
+                    setEnvConfig((prev) => ({ ...prev, scoutAccessKey: e.target.value }))
+                  }
+                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-0.5">
+                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
+                  SCREENSHOTSCOUT_SECRET_KEY
+                </label>
+                <input
+                  type="password"
+                  value={envConfig.scoutSecretKey}
+                  onChange={(e) =>
+                    setEnvConfig((prev) => ({ ...prev, scoutSecretKey: e.target.value }))
+                  }
+                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-0.5">
+                <label className="text-[9px] font-mono text-slate-400 dark:text-zinc-500">
+                  SCREENSHOTBASE_API_KEY
+                </label>
+                <input
+                  type="password"
+                  value={envConfig.baseApiKey}
+                  onChange={(e) =>
+                    setEnvConfig((prev) => ({ ...prev, baseApiKey: e.target.value }))
+                  }
+                  className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* URL Capture Input Form */}
+        <form onSubmit={handleCapture} className="space-y-2">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://example.com"
+              className="flex-1 px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-zinc-900/80 border border-black/[0.08] dark:border-white/[0.1] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!urlInput.trim() || isCapturing}
+              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0"
+            >
+              <span>{isCapturing ? '...' : 'Snap'}</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+
+          {/* Viewport vs Full Page Toggle */}
+          <div className="flex items-center justify-between px-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+            <span>
+              Mode: {envConfig.providerMode === 'base' ? 'Base → Scout' : 'Scout → Base'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setFullPage((v) => !v);
+                playHapticSound('click');
+              }}
+              className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                fullPage
+                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'bg-slate-100 dark:bg-zinc-900/80 text-slate-500 dark:text-zinc-400'
+              }`}
+            >
+              {fullPage ? 'Full Page: ON' : 'Viewport Only'}
+            </button>
+          </div>
+        </form>
+
+        {statusMsg && (
+          <div className="flex items-center justify-between gap-1.5 p-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+            <div className="flex items-center gap-1.5 truncate">
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{statusMsg}</span>
+            </div>
+            {lastSavedPath && (
+              <button
+                type="button"
+                onClick={() => void revealInExplorer(lastSavedPath)}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 font-semibold shrink-0 cursor-pointer"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>Reveal</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="flex items-center gap-1.5 p-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[10px] font-medium">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Captured Screenshots Feed */}
+        {history.length === 0 ? (
+          <div className="py-10 text-center space-y-1.5">
+            <Globe className="w-6 h-6 mx-auto text-slate-400 dark:text-zinc-600 stroke-[1.5]" />
+            <div className="text-[11px] font-medium text-slate-400 dark:text-zinc-500">
+              Enter a URL to capture screenshot
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {history.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl overflow-hidden bg-white/80 dark:bg-zinc-900/70 border border-black/[0.06] dark:border-white/[0.08] space-y-1.5 p-2"
+              >
+                <div className="relative rounded-lg overflow-hidden bg-slate-100 dark:bg-zinc-800 aspect-video border border-black/[0.04] dark:border-white/[0.06]">
+                  <img
+                    src={item.dataUrl}
+                    alt={item.url}
+                    className="w-full h-full object-cover object-top"
+                  />
+                  <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
+                    {item.provider === 'screenshotscout' ? 'Scout' : 'Base'}
+                    {item.failover ? ' (Failover)' : ''}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[10px] font-medium text-slate-700 dark:text-zinc-300 truncate">
+                    {item.url.replace(/^https?:\/\//i, '')}
+                  </span>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      title="Copy screenshot"
+                      onClick={() => void handleCopyShot(item)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                    >
+                      {copiedId === item.id ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      title="Save PNG"
+                      onClick={() => void handleSaveShot(item)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default UrlScreenshotExtension;

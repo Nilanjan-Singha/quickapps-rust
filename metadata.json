@@ -1,0 +1,6 @@
+{
+  "name": "quickapps",
+  "description": "Lightweight glassmorphic edge sidebar for instant access to apps, websites, files, and rich extensions with global shortcuts and drag-and-drop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

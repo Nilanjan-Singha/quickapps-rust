@@ -1,0 +1,362 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Bot,
+  Check,
+  KeyRound,
+  RefreshCw,
+  Sparkles,
+  Terminal,
+} from 'lucide-react';
+import { AiProviderLimitInfo } from '../types';
+import { ExtensionComponentProps } from './types';
+import { getAiLimits, playHapticSound } from '../services/electronService';
+import { ProviderLogo } from '../components/ProviderLogo';
+
+export const DEEPSEEK_KEY_STORAGE = 'quickapps_deepseek_api_key_v1';
+
+const PROVIDER_ACCENTS: Record<AiProviderLimitInfo['id'], string> = {
+  claude: '#f97316',
+  codex: '#10b981',
+  antigravity: '#38bdf8',
+  deepseek: '#6366f1',
+  opencode: '#a855f7',
+};
+
+function formatCompactTokens(tokens: number): string {
+  if (!tokens) return '0';
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(tokens);
+}
+
+export const AiLimitsExtension: React.FC<ExtensionComponentProps> = ({ onBack }) => {
+  const [providers, setProviders] = useState<AiProviderLimitInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [onlyInstalled, setOnlyInstalled] = useState(true);
+  const [selectedId, setSelectedId] = useState<AiProviderLimitInfo['id']>('claude');
+  const [deepseekKey, setDeepseekKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(DEEPSEEK_KEY_STORAGE) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [keySaved, setKeySaved] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await getAiLimits(deepseekKey.trim() || undefined);
+      setProviders(list);
+      const installed = list.filter((p) => p.installed || p.authenticated);
+      if (installed.length > 0 && !installed.some((p) => p.id === selectedId)) {
+        setSelectedId(installed[0].id);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [deepseekKey, selectedId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const displayedProviders = useMemo(() => {
+    if (!onlyInstalled) return providers;
+    const installed = providers.filter((p) => p.installed || p.authenticated);
+    return installed.length > 0 ? installed : providers;
+  }, [providers, onlyInstalled]);
+
+  const activeProvider = useMemo(
+    () =>
+      displayedProviders.find((p) => p.id === selectedId) ||
+      displayedProviders[0] ||
+      providers[0] ||
+      null,
+    [displayedProviders, providers, selectedId]
+  );
+
+  const handleSaveDeepseekKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      localStorage.setItem(DEEPSEEK_KEY_STORAGE, deepseekKey.trim());
+    } catch {}
+    setKeySaved(true);
+    setTimeout(() => setKeySaved(false), 1500);
+    setShowKeyInput(false);
+    playHapticSound('launch');
+    void refresh();
+  };
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden text-xs select-none">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 -ml-1 rounded-full text-slate-600 dark:text-white/80 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1c1c1c] transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <span className="font-semibold text-xs">AI Limits</span>
+        </button>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOnlyInstalled((v) => !v)}
+            className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#14151a] border border-black/[0.06] dark:border-white/[0.08] text-[10px] font-semibold text-slate-700 dark:text-zinc-300 cursor-pointer"
+          >
+            {onlyInstalled ? 'Installed' : 'All 5'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowKeyInput((v) => !v)}
+            title="Set DeepSeek API Key"
+            className="p-1.5 rounded-full bg-slate-100 dark:bg-[#14151a] border border-black/[0.06] dark:border-white/[0.08] text-slate-600 dark:text-zinc-300 hover:text-white cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              playHapticSound('click');
+              void refresh();
+            }}
+            title="Refresh AI limits"
+            className="p-1.5 rounded-full bg-slate-100 dark:bg-[#14151a] border border-black/[0.06] dark:border-white/[0.08] text-slate-600 dark:text-zinc-300 hover:text-white cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* DeepSeek API Key Drawer */}
+      {showKeyInput && (
+        <form
+          onSubmit={handleSaveDeepseekKey}
+          className="px-3.5 py-2.5 border-b border-black/[0.06] dark:border-white/[0.08] bg-slate-50 dark:bg-[#111216] flex items-center gap-2 shrink-0"
+        >
+          <input
+            type="password"
+            value={deepseekKey}
+            onChange={(e) => setDeepseekKey(e.target.value)}
+            placeholder="DeepSeek API Key (sk-...)"
+            className="flex-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#18191f] border border-black/[0.08] dark:border-white/[0.1] text-[11px] text-slate-900 dark:text-white outline-none"
+          />
+          <button
+            type="submit"
+            className="px-2.5 py-1 rounded-full bg-slate-900 text-white dark:bg-white dark:text-black text-[10px] font-semibold cursor-pointer inline-flex items-center gap-1"
+          >
+            {keySaved ? <Check className="w-3 h-3" /> : null}
+            <span>Save</span>
+          </button>
+        </form>
+      )}
+
+      {/* Provider Pills */}
+      <div className="px-3.5 pt-2.5 pb-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+        {displayedProviders.map((p) => {
+          const active = activeProvider?.id === p.id;
+          const accent = PROVIDER_ACCENTS[p.id];
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => {
+                setSelectedId(p.id);
+                playHapticSound('click');
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 border transition-all cursor-pointer ${
+                active
+                  ? 'bg-white text-black border-white shadow-xs'
+                  : 'bg-[#14151a] text-zinc-300 border-white/[0.08] hover:text-white'
+              }`}
+            >
+              <span
+                style={{ backgroundColor: p.installed ? accent : '#52525b' }}
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+              />
+              <ProviderLogo provider={p.id as any} className="w-3.5 h-3.5 shrink-0" />
+              <span>{p.name}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 custom-scrollbar">
+        {!activeProvider ? (
+          <div className="p-6 text-center text-zinc-400">Scanning installed AI providers...</div>
+        ) : (
+          <>
+            {/* Overview Card */}
+            <div className="p-3.5 rounded-2xl bg-[#121316] border border-white/[0.08] space-y-3 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div
+                    style={{ backgroundColor: `${PROVIDER_ACCENTS[activeProvider.id]}22` }}
+                    className="w-9 h-9 rounded-xl flex items-center justify-center border border-white/10"
+                  >
+                    <ProviderLogo provider={activeProvider.id as any} className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold flex items-center gap-1.5">
+                      <span>{activeProvider.name}</span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/[0.07] text-[9px] font-mono text-zinc-300">
+                        {activeProvider.planOrTier}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-zinc-400 font-mono">
+                      {activeProvider.sourceNote}
+                    </div>
+                  </div>
+                </div>
+
+                {activeProvider.balanceText ? (
+                  <span className="px-2.5 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-[11px] font-mono font-bold text-indigo-300">
+                    {activeProvider.balanceText}
+                  </span>
+                ) : (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
+                      activeProvider.installed
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {activeProvider.installed ? 'Detected' : 'Not Found'}
+                  </span>
+                )}
+              </div>
+
+              {/* 5-Hour & 7-Day Meters */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-[#18191f] border border-white/[0.06] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-zinc-400">{activeProvider.resetFiveHourText}</span>
+                    <span className="font-mono font-bold text-white">
+                      {activeProvider.fiveHourPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      style={{
+                        width: `${activeProvider.fiveHourPct}%`,
+                        backgroundColor: PROVIDER_ACCENTS[activeProvider.id],
+                      }}
+                      className="h-full rounded-full transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-[#18191f] border border-white/[0.06] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-zinc-400">{activeProvider.resetSevenDayText}</span>
+                    <span className="font-mono font-bold text-white">
+                      {activeProvider.sevenDayPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      style={{
+                        width: `${activeProvider.sevenDayPct}%`,
+                        backgroundColor: PROVIDER_ACCENTS[activeProvider.id],
+                      }}
+                      className="h-full rounded-full transition-all"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Today's Tokens & Spend */}
+              <div className="grid grid-cols-3 gap-2 pt-1 border-t border-white/[0.06] text-center">
+                <div>
+                  <div className="text-[9px] text-zinc-500 uppercase">Today</div>
+                  <div className="text-xs font-mono font-bold text-white">
+                    {formatCompactTokens(activeProvider.tokensToday)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[9px] text-zinc-500 uppercase">Est. Cost</div>
+                  <div className="text-xs font-mono font-bold text-amber-300">
+                    ${activeProvider.costTodayUsd.toFixed(2)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[9px] text-zinc-500 uppercase">All-Time</div>
+                  <div className="text-xs font-mono font-bold text-zinc-300">
+                    {formatCompactTokens(activeProvider.tokensAllTime)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 7-Day Activity Chart */}
+            <div className="p-3 rounded-2xl bg-[#121316] border border-white/[0.08] space-y-2 text-white">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-zinc-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3 h-3 text-amber-400" />
+                  7-Day Activity
+                </span>
+                <span className="font-mono text-zinc-500">local logs</span>
+              </div>
+              <div className="h-16 flex items-end gap-1.5 pt-2">
+                {(() => {
+                  const maxVal = Math.max(1, ...activeProvider.weeklyBars);
+                  return activeProvider.weeklyBars.map((val, idx) => {
+                    const hPct = Math.max(8, Math.round((val / maxVal) * 100));
+                    const isToday = idx === activeProvider.weeklyBars.length - 1;
+                    return (
+                      <div key={idx} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+                        <div
+                          style={{
+                            height: `${hPct}%`,
+                            backgroundColor: isToday
+                              ? PROVIDER_ACCENTS[activeProvider.id]
+                              : 'rgba(255,255,255,0.16)',
+                          }}
+                          className="w-full rounded-t-md transition-all"
+                          title={`${formatCompactTokens(val)} tokens`}
+                        />
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {/* Recent Sessions */}
+            <div className="p-3 rounded-2xl bg-[#121316] border border-white/[0.08] space-y-2 text-white">
+              <div className="text-[10px] font-semibold text-zinc-300 flex items-center gap-1.5">
+                <Terminal className="w-3 h-3 text-sky-400" />
+                <span>Today&apos;s Sessions</span>
+              </div>
+              {activeProvider.recentSessions.length === 0 ? (
+                <p className="text-[10px] text-zinc-500">No local sessions recorded today.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {activeProvider.recentSessions.map((s, idx) => (
+                    <div
+                      key={`${s.title}-${idx}`}
+                      className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-[#18191f] border border-white/[0.05] text-[10px]"
+                    >
+                      <span className="truncate text-zinc-200 max-w-[160px]">{s.title}</span>
+                      <span className="font-mono text-zinc-400 shrink-0">
+                        {formatCompactTokens(s.tokens)} · ${s.costUsd.toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default AiLimitsExtension;

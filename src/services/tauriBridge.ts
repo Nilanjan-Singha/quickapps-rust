@@ -1,0 +1,148 @@
+// Bridge window.electronAPI calls to Tauri v2 Rust commands when running inside Tauri WebView2.
+// Includes a Proxy fallback so any Electron-only IPC method safely no-ops instead of throwing.
+
+type Unsubscribe = () => void;
+
+function getTauriInvoke(): ((cmd: string, args?: Record<string, any>) => Promise<any>) | null {
+  const w = window as any;
+  if (w.__TAURI__?.core?.invoke) return w.__TAURI__.core.invoke;
+  if (w.__TAURI_INTERNALS__?.invoke) return w.__TAURI_INTERNALS__.invoke;
+  return null;
+}
+
+function listenTauriEvent(event: string, cb: (payload: any) => void): Unsubscribe {
+  const w = window as any;
+  const listen = w.__TAURI__?.event?.listen;
+  if (typeof listen !== 'function') return () => {};
+  let unlisten: Unsubscribe | null = null;
+  let cancelled = false;
+  void listen(event, (ev: any) => {
+    cb(ev?.payload);
+  }).then((fn: Unsubscribe) => {
+    if (cancelled) fn();
+    else unlisten = fn;
+  });
+  return () => {
+    cancelled = true;
+    unlisten?.();
+  };
+}
+
+export function initTauriBridge(): void {
+  const w = window as any;
+  const invoke = getTauriInvoke();
+  if (!invoke || w.electronAPI) return;
+
+  const baseApi: Record<string, any> = {
+    isElectron: true,
+    isTauri: true,
+    platform: 'win32',
+    getPathForFile: (file: File) => (file as any)?.path || '',
+
+    // Store & Config
+    getStore: (key: string) => invoke('read_config', { key }),
+    setStore: (key: string, value: any) => invoke('write_config', { key, value }),
+    readConfig: (key: string) => invoke('read_config', { key }),
+    writeConfig: (key: string, value: any) => invoke('write_config', { key, value }),
+
+    // Window & Dock controls
+    toggleWindow: (show?: boolean) => invoke('toggle_window', { show }),
+    setWindowPresentation: (presentation: 'edge' | 'center', initialExtension?: string) =>
+      invoke('set_window_presentation', { presentation, initialExtension }),
+    getWindowPresentation: async () =>
+      new URLSearchParams(window.location.search).get('presentation') === 'center' ? 'center' : 'edge',
+    setEdgePosition: (position: 'left' | 'right') => invoke('set_dock_layout', { position }),
+    setDockLayout: (position: 'left' | 'right') => invoke('set_dock_layout', { position }),
+    registerGlobalShortcut: async () => ({ success: true }),
+    setTopNotchExpanded: (expanded: boolean) => invoke('set_top_notch_expanded', { expanded }),
+    setTopNotchBounds: (width: number, height: number) => invoke('set_top_notch_bounds', { width, height }),
+    setTopNotchVisible: (visible: boolean) => invoke('set_top_notch_visible', { visible }),
+    setTopNotchAlwaysOnTop: (onTop: boolean) => invoke('set_top_notch_always_on_top', { onTop }),
+    setTopNotchPinnedRight: async () => ({ success: true }),
+    centerResize: (width: number, height: number) => invoke('center_resize', { width, height }),
+    centerFullscreen: (fullscreen: boolean) => invoke('center_fullscreen', { fullscreen }),
+
+    // Files, Apps & Links
+    openExternal: async (url: string) => {
+      try {
+        const ok = await invoke('open_external_link', { url });
+        return { success: Boolean(ok) };
+      } catch (e: any) {
+        return { success: false, error: String(e) };
+      }
+    },
+    openExternalLink: (url: string) => invoke('open_external_link', { url }),
+    openPath: async (target: string) => {
+      try {
+        return await invoke('launch_shortcut', { target });
+      } catch (e: any) {
+        return { success: false, error: String(e) };
+      }
+    },
+    executeApp: (command: string) => invoke('launch_shortcut', { target: command }),
+    revealInFolder: (target: string) => invoke('reveal_in_explorer', { target }),
+    revealInExplorer: (target: string) => invoke('reveal_in_explorer', { target }),
+    launchShortcut: (item: any) =>
+      invoke('launch_shortcut', { target: typeof item === 'string' ? item : item?.target || '' }),
+
+    // System, Processes, Clipboard, Notifications
+    getSystemInfo: () => invoke('get_system_info'),
+    utilityProcesses: () => invoke('list_processes'),
+    listProcesses: () => invoke('list_processes'),
+    killProcess: (pid: number) => invoke('kill_process', { pid }),
+    getClipboardItems: () => invoke('get_clipboard_items'),
+    copyClipboardItem: (text: string) => invoke('copy_clipboard_item', { text }),
+    clearClipboardItems: () => invoke('clear_clipboard_items'),
+    pushNotification: (title: string, source?: string) => invoke('push_notification', { title, source }),
+    listNotifications: () => invoke('list_notifications'),
+    tasksBroadcast: (tasks: any[]) => invoke('tasks_broadcast', { tasks }),
+    downloadsListAll: () => invoke('downloads_list_all'),
+    searchEverything: (query: string) => invoke('search_everything', { query }),
+
+    // OAuth & Integrations
+    oauthConnect: (cfg: {
+      provider: string;
+      clientId: string;
+      clientSecret?: string;
+      authUrl: string;
+      tokenUrl: string;
+      scopes: string[];
+    }) =>
+      invoke('oauth_connect', {
+        provider: cfg.provider,
+        clientId: cfg.clientId,
+        clientSecret: cfg.clientSecret,
+        authUrl: cfg.authUrl,
+        tokenUrl: cfg.tokenUrl,
+        scopes: cfg.scopes,
+      }),
+    oauthStatus: (provider: string) => invoke('oauth_status', { provider }),
+    oauthDisconnect: (provider: string) => invoke('oauth_disconnect', { provider }),
+    googleFetch: (url: string, method?: string, body?: any) =>
+      invoke('google_fetch', { url, method, body }),
+    spotifyFetch: (endpoint: string, method?: string) =>
+      invoke('spotify_fetch', { endpoint, method }),
+
+    // Event listeners
+    onNotificationPushed: (cb: (item: any) => void) => listenTauriEvent('edgedrop:notification-pushed', cb),
+    onClipboardUpdated: (cb: (items: any[]) => void) => listenTauriEvent('edgedrop:clipboard-updated', cb),
+    onOpenExtension: (cb: (extId: string) => void) => listenTauriEvent('edgedrop:open-extension', cb),
+    onSettingsUpdated: (cb: (settings: any) => void) => listenTauriEvent('edgedrop:settings-updated', cb),
+    onTasksUpdated: (cb: (tasks: any[]) => void) => listenTauriEvent('edgedrop:tasks-updated', cb),
+    onGlobalShortcutTriggered: (cb: () => void) => listenTauriEvent('edgedrop:shortcut-triggered', cb),
+    onEdgeHover: (cb: (hovered: boolean) => void) => listenTauriEvent('edgedrop:edge-hover', cb),
+    onWindowPresentation: (cb: (p: 'edge' | 'center') => void) =>
+      listenTauriEvent('edgedrop:window-presentation', cb),
+    onDockLayout: (cb: (layout: any) => void) => listenTauriEvent('edgedrop:dock-layout', cb),
+  };
+
+  w.electronAPI = new Proxy(baseApi, {
+    get(target, prop: string) {
+      if (prop in target) return target[prop];
+      if (prop.startsWith('on')) {
+        return () => () => {};
+      }
+      return async () => ({ success: false, ok: false });
+    },
+  });
+}
