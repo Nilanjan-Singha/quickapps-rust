@@ -65,10 +65,12 @@ export function initTauriBridge(): void {
       return invoke('center_resize', { width, height });
     },
     centerFullscreen: (fullscreen?: boolean) => invoke('center_fullscreen', { fullscreen }),
-    readBinaryFile: (filePath: string) => invoke('read_binary_file', { filePath }),
-    utilityListFiles: (folder: string) => invoke('utility_list_files', { folder }),
 
-    // Files, Apps & Links
+    // Files, Dialogs, Apps & Links
+    selectFile: (opts?: { multiple?: boolean; title?: string }) =>
+      invoke('select_file', { multiple: Boolean(opts?.multiple), title: opts?.title }),
+    selectFolder: (opts?: { title?: string }) =>
+      invoke('select_folder', { title: opts?.title }),
     openExternal: async (url: string) => {
       try {
         const ok = await invoke('open_external_link', { url });
@@ -90,11 +92,34 @@ export function initTauriBridge(): void {
     revealInExplorer: (target: string) => invoke('reveal_in_explorer', { target }),
     launchShortcut: (item: any) =>
       invoke('launch_shortcut', { target: typeof item === 'string' ? item : item?.target || '' }),
+    listInstalledApps: () => invoke('list_installed_apps'),
+    readBinaryFile: (filePath: string) => invoke('read_binary_file', { filePath }),
+    saveBinaryFile: (defaultName: string, bytes: Uint8Array, referencePath?: string) =>
+      invoke('save_binary_file', {
+        defaultName,
+        bytes: Array.from(bytes || []),
+        referencePath,
+      }),
+    setWallpaper: (filePath: string) => invoke('set_wallpaper', { filePath }),
+
+    // Extension Backends in Rust
+    utilityListFiles: (folder: string) => invoke('utility_list_files', { folder }),
+    utilityFileOperation: (payload: any) => invoke('utility_file_operation', { payload }),
+    utilityZip: (payload: any) => invoke('utility_zip', { payload }),
+    spacehogScan: (targetDir?: string) => invoke('spacehog_scan', { targetDir }),
+    spacehogTrash: (targetPath: string) => invoke('spacehog_trash', { targetPath }),
+    pinboardInspect: (paths: string[]) => invoke('pinboard_inspect', { paths }),
+    pinboardMove: (sources: string[], destinationDir: string) =>
+      invoke('pinboard_move', { sources, destinationDir }),
+    wingetRun: (action: string, query?: string) => invoke('winget_run', { action, query }),
+    captureDesktopScreen: () => invoke('capture_desktop_screen'),
+    bookmarkCheckLinks: (urls: string[]) => invoke('bookmark_check_links', { urls }),
+    bookmarkFetchSnapshot: (url: string) => invoke('bookmark_fetch_snapshot', { url }),
 
     // System, Processes, Clipboard, Notifications
     getSystemInfo: () => invoke('get_system_info'),
-    utilityProcesses: () => invoke('list_processes'),
-    listProcesses: () => invoke('list_processes'),
+    utilityProcesses: (query?: string) => invoke('list_processes', { query }),
+    listProcesses: (query?: string) => invoke('list_processes', { query }),
     killProcess: (pid: number) => invoke('kill_process', { pid }),
     getClipboardItems: () => invoke('get_clipboard_items'),
     copyClipboardItem: (text: string) => invoke('copy_clipboard_item', { text }),
