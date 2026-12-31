@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{Disks, System};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +81,39 @@ fn save_json_file<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut std::ffi::c_void,
+        dw_attribute: u32,
+        pv_attribute: *const u32,
+        cb_attribute: u32,
+    ) -> i32;
+}
+
+fn disable_system_border(win: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            const DWMWA_BORDER_COLOR: u32 = 34;
+            const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0 as *mut std::ffi::c_void,
+                    DWMWA_BORDER_COLOR,
+                    &DWMWA_COLOR_NONE,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = win;
+}
+
 fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u32) {
+    disable_system_border(win);
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor().max(1.0);
         let size = monitor.size();
@@ -95,18 +127,22 @@ fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u
 }
 
 fn position_edge_window(win: &WebviewWindow, side: &str, logical_width: u32) {
+    disable_system_border(win);
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor().max(1.0);
         let work = monitor.work_area();
-        let phys_w = (logical_width as f64 * scale).round() as i32;
-        let logical_h = (work.size.height as f64 / scale).round().max(300.0);
-        let x = if side == "left" {
-            work.position.x
+        let lw = logical_width as f64;
+        let lx = work.position.x as f64 / scale;
+        let ly = work.position.y as f64 / scale;
+        let lwork_w = work.size.width as f64 / scale;
+        let lwork_h = (work.size.height as f64 / scale).round().max(300.0);
+        let target_x = if side == "left" {
+            lx
         } else {
-            work.position.x + work.size.width as i32 - phys_w
+            lx + lwork_w - lw
         };
-        let _ = win.set_size(LogicalSize::new(logical_width as f64, logical_h));
-        let _ = win.set_position(PhysicalPosition::new(x, work.position.y));
+        let _ = win.set_size(LogicalSize::new(lw, lwork_h));
+        let _ = win.set_position(LogicalPosition::new(target_x, ly));
     }
 }
 
@@ -119,6 +155,7 @@ fn toggle_window(app: AppHandle, show: Option<bool>) -> Result<(), String> {
             let side = lock_safe(&state.edge_position).clone();
             position_edge_window(&edge, &side, 290);
             let _ = edge.show();
+            position_edge_window(&edge, &side, 290);
             let _ = edge.emit("edgedrop:edge-hover", true);
         } else {
             let _ = edge.hide();
@@ -153,7 +190,9 @@ fn set_window_presentation(
             };
             let _ = center.set_size(LogicalSize::new(w, h));
             let _ = center.center();
+            disable_system_border(&center);
             let _ = center.show();
+            disable_system_border(&center);
             let _ = center.set_focus();
             if let Some(ext_id) = initial_extension {
                 let _ = center.emit("edgedrop:open-extension", ext_id);
@@ -357,7 +396,7 @@ fn select_folder(title: Option<String>) -> Value {
     {
         let t = title.unwrap_or_else(|| "Select Folder".to_string()).replace('\'', "''");
         let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{}'; if ($d.ShowDialog() -eq 'OK') {{ $d.SelectedPath }}",
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{}'; $d.ValidateNames = $false; $d.CheckFileExists = $false; $d.CheckPathExists = $true; $d.FileName = 'Select Folder'; if ($d.ShowDialog() -eq 'OK') {{ Split-Path -Path $d.FileName -Parent }}",
             t
         );
         if let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output() {
@@ -1077,7 +1116,9 @@ pub fn run() {
             if let Some(center) = app.get_webview_window("center") {
                 let _ = center.set_size(LogicalSize::new(840.0, 690.0));
                 let _ = center.center();
+                disable_system_border(&center);
                 let _ = center.show();
+                disable_system_border(&center);
                 let _ = center.set_focus();
                 let center_clone = center.clone();
                 center.on_window_event(move |event| {

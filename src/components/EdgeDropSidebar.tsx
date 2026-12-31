@@ -412,7 +412,16 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
   ]);
 
   // Hover management: auto-dismiss when cursor leaves (used in web preview mode)
+  const hasEnteredEdgeRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      hasEnteredEdgeRef.current = false;
+    }
+  }, [isOpen]);
+
   const handleMouseEnter = () => {
+    hasEnteredEdgeRef.current = true;
     if (hideTimeoutRef.current) {
       clearTimeout(hideTimeoutRef.current);
       hideTimeoutRef.current = null;
@@ -424,6 +433,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
   };
 
   const handleMouseLeave = () => {
+    if (!hasEnteredEdgeRef.current) return;
     if (!settings.isPinned && settings.autoHide && currentView === 'list') {
       hideTimeoutRef.current = setTimeout(() => {
         onToggleOpen(false);
