@@ -1023,8 +1023,23 @@ async fn spotify_fetch(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::panic::set_hook(Box::new(|info| {
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic payload".to_string()
+        };
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let bt = std::backtrace::Backtrace::force_capture();
         if let Some(dir) = dirs::data_local_dir() {
-            let _ = fs::write(dir.join("quickapps-panic.log"), format!("{:?}\n", info));
+            let _ = fs::write(
+                dir.join("quickapps-panic.log"),
+                format!("PANIC: {}\nAT: {}\nBACKTRACE:\n{}\n", msg, loc, bt),
+            );
         }
     }));
 
@@ -1073,37 +1088,40 @@ pub fn run() {
                 });
             }
 
-            // Screen-edge cursor hover sensor (dispatched on main thread!)
+            // Screen-edge cursor hover sensor (only dispatches to main thread when cursor enters edge)
             let handle_for_edge = app.handle().clone();
             let state_for_edge = shared.clone();
             std::thread::spawn(move || {
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(160));
-                    let h = handle_for_edge.clone();
-                    let s = state_for_edge.clone();
-                    let _ = handle_for_edge.run_on_main_thread(move || {
-                        if let Ok(cursor) = h.cursor_position() {
-                            if let Some(edge) = h.get_webview_window("edge") {
-                                if let Ok(Some(mon)) = edge.primary_monitor() {
-                                    let work = mon.work_area();
-                                    let side = lock_safe(&s.edge_position).clone();
-                                    let in_y = cursor.y >= work.position.y as f64
-                                        && cursor.y <= (work.position.y + work.size.height as i32) as f64;
-                                    let at_edge = if side == "left" {
-                                        cursor.x <= (work.position.x + 5) as f64
-                                    } else {
-                                        cursor.x >= (work.position.x + work.size.width as i32 - 5) as f64
-                                    };
-                                    let is_vis = edge.is_visible().unwrap_or(false);
-                                    if in_y && at_edge && !is_vis {
-                                        position_edge_window(&edge, &side, 290);
-                                        let _ = edge.show();
-                                        let _ = edge.emit("edgedrop:edge-hover", true);
-                                    }
+                    std::thread::sleep(std::time::Duration::from_millis(220));
+                    if let Ok(cursor) = handle_for_edge.cursor_position() {
+                        if let Some(edge) = handle_for_edge.get_webview_window("edge") {
+                            if edge.is_visible().unwrap_or(false) {
+                                continue;
+                            }
+                            if let Ok(Some(mon)) = edge.primary_monitor() {
+                                let work = mon.work_area();
+                                let side = lock_safe(&state_for_edge.edge_position).clone();
+                                let in_y = cursor.y >= work.position.y as f64
+                                    && cursor.y <= (work.position.y + work.size.height as i32) as f64;
+                                let at_edge = if side == "left" {
+                                    cursor.x <= (work.position.x + 5) as f64
+                                } else {
+                                    cursor.x >= (work.position.x + work.size.width as i32 - 5) as f64
+                                };
+                                if in_y && at_edge {
+                                    let h = handle_for_edge.clone();
+                                    let _ = handle_for_edge.run_on_main_thread(move || {
+                                        if let Some(e) = h.get_webview_window("edge") {
+                                            position_edge_window(&e, &side, 290);
+                                            let _ = e.show();
+                                            let _ = e.emit("edgedrop:edge-hover", true);
+                                        }
+                                    });
                                 }
                             }
                         }
-                    });
+                    }
                 }
             });
 
