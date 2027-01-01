@@ -74,6 +74,8 @@ export default function App() {
   const isCenterPreview = new URLSearchParams(window.location.search).get('presentation') === 'center';
   const isCenterWindow = isCenterPreview && windowPresentation === 'center';
   const didMountToggleRef = useRef(false);
+  const suppressNextToggleRef = useRef(false);
+  const edgeHoverInFlightRef = useRef(false);
 
   const showToast = useCallback(
     (toast: LaunchResult, duration = 2200) => {
@@ -237,6 +239,10 @@ export default function App() {
       didMountToggleRef.current = true;
       return;
     }
+    if (suppressNextToggleRef.current) {
+      suppressNextToggleRef.current = false;
+      return;
+    }
     void window.electronAPI.toggleWindow(isSidebarOpen);
   }, [isElectron, isMainDockWindow, isCenterPreview, isSidebarOpen]);
 
@@ -249,7 +255,8 @@ export default function App() {
     });
 
     const cleanupHover = window.electronAPI.onEdgeHover((hovered) => {
-      if (!isCenterPreview) {
+      if (!isCenterPreview && isMainDockWindow) {
+        suppressNextToggleRef.current = true;
         setIsSidebarOpen(hovered);
       }
     });
@@ -523,22 +530,26 @@ export default function App() {
 
   if (isEdgeBarMode) {
     const isRight = settings.position !== 'left';
+    const triggerEdgeOpen = () => {
+      if (edgeHoverInFlightRef.current) return;
+      edgeHoverInFlightRef.current = true;
+      void window.electronAPI?.toggleWindow?.(true);
+      setTimeout(() => {
+        edgeHoverInFlightRef.current = false;
+      }, 450);
+    };
     return (
       <div
         className={`w-screen h-screen bg-transparent overflow-hidden flex items-center ${
-          isRight ? 'justify-end pr-0.5' : 'justify-start pl-0.5'
+          isRight ? 'justify-end pr-0' : 'justify-start pl-0'
         }`}
-        onMouseEnter={() => {
-          void window.electronAPI?.toggleWindow?.(true);
-        }}
-        onClick={() => {
-          void window.electronAPI?.toggleWindow?.(true);
-        }}
+        onMouseEnter={triggerEdgeOpen}
+        onClick={triggerEdgeOpen}
         title="Hover to open QuickApps Edge Dock"
       >
         <div
-          className={`group relative h-28 w-[6px] hover:w-[10px] rounded-full transition-all duration-150 cursor-pointer overflow-hidden shadow-[0_0_12px_rgba(139,92,246,0.5)] border border-black/20 dark:border-white/30 bg-slate-900/75 dark:bg-zinc-900/80 ${
-            isRight ? 'rounded-r-none rounded-l-full' : 'rounded-l-none rounded-r-full'
+          className={`group relative h-28 w-[6px] hover:w-[10px] transition-all duration-150 cursor-pointer overflow-hidden shadow-[0_0_12px_rgba(139,92,246,0.5)] border border-black/20 dark:border-white/30 bg-slate-900/75 dark:bg-zinc-900/80 ${
+            isRight ? 'rounded-l-full rounded-r-none' : 'rounded-r-full rounded-l-none'
           }`}
         >
           <div className="absolute inset-0 bg-gradient-to-b from-indigo-500/85 via-violet-400/85 to-sky-400/85 opacity-80 group-hover:opacity-100" />

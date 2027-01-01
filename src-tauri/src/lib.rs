@@ -191,6 +191,17 @@ fn get_work_area(win: &WebviewWindow) -> (i32, i32, i32, i32, f64) {
     (0, 0, 1920, 1032, 1.0)
 }
 
+fn lock_window_pos(win: &WebviewWindow, x: i32, y: i32) {
+    let cur = win.outer_position().ok();
+    let needs_move = match cur {
+        Some(p) => (p.x - x).abs() > 1 || (p.y - y).abs() > 1,
+        None => true,
+    };
+    if needs_move {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
 fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u32) {
     let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
     let max_log_w = ((wa_w as f64 / scale) * 0.88).round().max(320.0) as u32;
@@ -199,9 +210,11 @@ fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u
     let clamped_h = logical_height.min(max_log_h);
     let phys_w = (clamped_w as f64 * scale).round() as u32;
     let phys_h = (clamped_h as f64 * scale).round() as u32;
-    let x = wa_x + ((wa_w - phys_w as i32) / 2);
-    let y = wa_y;
+    let _ = win.set_min_size(Some(PhysicalSize::new(1, 1)));
     let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let actual_w = win.outer_size().map(|s| s.width as i32).unwrap_or(phys_w as i32);
+    let x = wa_x + ((wa_w - actual_w) / 2);
+    let y = wa_y;
     let _ = win.set_position(PhysicalPosition::new(x, y));
     let _ = win.set_always_on_top(true);
 }
@@ -223,36 +236,44 @@ fn position_edge_window(
         _ => 0.70,
     };
     let phys_h = ((wa_h as f64) * ratio).round().max(320.0) as u32;
+    let _ = win.set_min_size(Some(PhysicalSize::new(1, 1)));
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let actual_w = win.outer_size().map(|s| s.width as i32).unwrap_or(phys_w as i32);
+    let actual_h = win.outer_size().map(|s| s.height as i32).unwrap_or(phys_h as i32);
     let x = if side == "left" {
         wa_x
     } else {
-        wa_x + wa_w - phys_w as i32
+        wa_x + wa_w - actual_w
     };
     let y = match panel_align {
         "top" => wa_y,
-        "bottom" => wa_y + wa_h - phys_h as i32,
-        _ => wa_y + (wa_h - phys_h as i32) / 2,
+        "bottom" => wa_y + wa_h - actual_h,
+        _ => wa_y + (wa_h - actual_h) / 2,
     };
-    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
     let _ = win.set_position(PhysicalPosition::new(x, y));
     let _ = win.set_always_on_top(true);
 }
 
 fn position_edgebar_window(win: &WebviewWindow, side: &str, panel_align: &str) {
     let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
-    let phys_w = (16.0 * scale).round().max(12.0) as u32;
+    let phys_w = (14.0 * scale).round().max(10.0) as u32;
     let phys_h = (132.0 * scale).round().max(96.0) as u32;
+    let _ = win.set_min_size(Some(PhysicalSize::new(1, 1)));
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    // Measure actual outer_size so even if Windows enforces a wider min HWND width,
+    // the visible pill (flush to the window's outer edge) stays locked to the screen edge.
+    let actual_w = win.outer_size().map(|s| s.width as i32).unwrap_or(phys_w as i32);
+    let actual_h = win.outer_size().map(|s| s.height as i32).unwrap_or(phys_h as i32);
     let x = if side == "left" {
         wa_x
     } else {
-        wa_x + wa_w - phys_w as i32
+        wa_x + wa_w - actual_w
     };
     let y = match panel_align {
         "top" => wa_y + (24.0 * scale).round() as i32,
-        "bottom" => wa_y + wa_h - phys_h as i32 - (24.0 * scale).round() as i32,
-        _ => wa_y + (wa_h - phys_h as i32) / 2,
+        "bottom" => wa_y + wa_h - actual_h - (24.0 * scale).round() as i32,
+        _ => wa_y + (wa_h - actual_h) / 2,
     };
-    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
     let _ = win.set_position(PhysicalPosition::new(x, y));
     let _ = win.set_always_on_top(true);
 }
@@ -276,6 +297,7 @@ fn show_edge_only(app: &AppHandle) {
     if let Some(edge) = app.get_webview_window("edge") {
         position_edge_window(&edge, &side, &psize, &palign, 270);
         let _ = edge.show();
+        position_edge_window(&edge, &side, &psize, &palign, 270);
         let _ = edge.set_focus();
         let _ = edge.emit("edgedrop:edge-hover", true);
     }
@@ -296,6 +318,7 @@ fn hide_edge_show_bar(app: &AppHandle) {
     if let Some(edgebar) = app.get_webview_window("edgebar") {
         position_edgebar_window(&edgebar, &side, &palign);
         let _ = edgebar.show();
+        position_edgebar_window(&edgebar, &side, &palign);
     }
 }
 
@@ -2435,12 +2458,60 @@ pub fn run() {
                 apply_dwm_borderless(&edge, false);
                 position_edge_window(&edge, &init_pos, &init_size, &init_align, 270);
                 let _ = edge.hide();
+                let edge_lock = edge.clone();
+                let shared_edge = shared.clone();
+                let edge_moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                edge.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Moved(_) = event {
+                        if edge_moving.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
+                        let side = lock_safe(&shared_edge.edge_position).clone();
+                        let psize = lock_safe(&shared_edge.edge_panel_size).clone();
+                        let palign = lock_safe(&shared_edge.edge_panel_alignment).clone();
+                        let (wa_x, wa_y, wa_w, wa_h, _) = get_work_area(&edge_lock);
+                        let actual_w = edge_lock.outer_size().map(|s| s.width as i32).unwrap_or(270);
+                        let actual_h = edge_lock.outer_size().map(|s| s.height as i32).unwrap_or(500);
+                        let tx = if side == "left" { wa_x } else { wa_x + wa_w - actual_w };
+                        let ty = match palign.as_str() {
+                            "top" => wa_y,
+                            "bottom" => wa_y + wa_h - actual_h,
+                            _ => wa_y + (wa_h - actual_h) / 2,
+                        };
+                        let _ = psize;
+                        lock_window_pos(&edge_lock, tx, ty);
+                        edge_moving.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
             }
             if let Some(edgebar) = app.get_webview_window("edgebar") {
                 apply_dwm_borderless(&edgebar, false);
                 position_edgebar_window(&edgebar, &init_pos, &init_align);
                 let _ = edgebar.show();
                 position_edgebar_window(&edgebar, &init_pos, &init_align);
+                let bar_lock = edgebar.clone();
+                let shared_bar = shared.clone();
+                let bar_moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                edgebar.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Moved(_) = event {
+                        if bar_moving.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
+                        let side = lock_safe(&shared_bar.edge_position).clone();
+                        let palign = lock_safe(&shared_bar.edge_panel_alignment).clone();
+                        let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(&bar_lock);
+                        let actual_w = bar_lock.outer_size().map(|s| s.width as i32).unwrap_or(14);
+                        let actual_h = bar_lock.outer_size().map(|s| s.height as i32).unwrap_or(132);
+                        let tx = if side == "left" { wa_x } else { wa_x + wa_w - actual_w };
+                        let ty = match palign.as_str() {
+                            "top" => wa_y + (24.0 * scale).round() as i32,
+                            "bottom" => wa_y + wa_h - actual_h - (24.0 * scale).round() as i32,
+                            _ => wa_y + (wa_h - actual_h) / 2,
+                        };
+                        lock_window_pos(&bar_lock, tx, ty);
+                        bar_moving.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
             }
             if let Some(center) = app.get_webview_window("center") {
                 apply_dwm_borderless(&center, true);
