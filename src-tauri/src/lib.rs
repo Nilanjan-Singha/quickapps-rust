@@ -252,10 +252,15 @@ fn position_edgebar_window(win: &WebviewWindow, side: &str, panel_align: &str) {
 }
 
 fn show_edge_only(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    let side = lock_safe(&state.edge_position).clone();
-    let psize = lock_safe(&state.edge_panel_size).clone();
-    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    let (side, psize, palign) = if let Some(state) = app.try_state::<Arc<AppState>>() {
+        (
+            lock_safe(&state.edge_position).clone(),
+            lock_safe(&state.edge_panel_size).clone(),
+            lock_safe(&state.edge_panel_alignment).clone(),
+        )
+    } else {
+        ("right".to_string(), "medium".to_string(), "center".to_string())
+    };
     if let Some(center) = app.get_webview_window("center") {
         let _ = center.hide();
     }
@@ -271,9 +276,14 @@ fn show_edge_only(app: &AppHandle) {
 }
 
 fn hide_edge_show_bar(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>();
-    let side = lock_safe(&state.edge_position).clone();
-    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    let (side, palign) = if let Some(state) = app.try_state::<Arc<AppState>>() {
+        (
+            lock_safe(&state.edge_position).clone(),
+            lock_safe(&state.edge_panel_alignment).clone(),
+        )
+    } else {
+        ("right".to_string(), "center".to_string())
+    };
     if let Some(edge) = app.get_webview_window("edge") {
         let _ = edge.hide();
     }
@@ -284,9 +294,14 @@ fn hide_edge_show_bar(app: &AppHandle) {
 }
 
 fn show_center_only(app: &AppHandle, initial_extension: Option<String>) {
-    let state = app.state::<Arc<AppState>>();
-    let side = lock_safe(&state.edge_position).clone();
-    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    let (side, palign) = if let Some(state) = app.try_state::<Arc<AppState>>() {
+        (
+            lock_safe(&state.edge_position).clone(),
+            lock_safe(&state.edge_panel_alignment).clone(),
+        )
+    } else {
+        ("right".to_string(), "center".to_string())
+    };
     if let Some(edge) = app.get_webview_window("edge") {
         let _ = edge.hide();
     }
@@ -445,16 +460,24 @@ fn set_dock_layout(
     panel_size: Option<String>,
     panel_alignment: Option<String>,
 ) -> Result<(), String> {
-    let state = app.state::<Arc<AppState>>();
-    *lock_safe(&state.edge_position) = position.clone();
-    if let Some(ps) = panel_size.clone() {
-        *lock_safe(&state.edge_panel_size) = ps;
-    }
-    if let Some(pa) = panel_alignment.clone() {
-        *lock_safe(&state.edge_panel_alignment) = pa;
-    }
-    let psize = lock_safe(&state.edge_panel_size).clone();
-    let palign = lock_safe(&state.edge_panel_alignment).clone();
+    let (psize, palign) = if let Some(state) = app.try_state::<Arc<AppState>>() {
+        *lock_safe(&state.edge_position) = position.clone();
+        if let Some(ps) = panel_size.clone() {
+            *lock_safe(&state.edge_panel_size) = ps;
+        }
+        if let Some(pa) = panel_alignment.clone() {
+            *lock_safe(&state.edge_panel_alignment) = pa;
+        }
+        (
+            lock_safe(&state.edge_panel_size).clone(),
+            lock_safe(&state.edge_panel_alignment).clone(),
+        )
+    } else {
+        (
+            panel_size.unwrap_or_else(|| "medium".to_string()),
+            panel_alignment.unwrap_or_else(|| "center".to_string()),
+        )
+    };
     let app_clone = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(edge) = app_clone.get_webview_window("edge") {
@@ -2194,21 +2217,23 @@ async fn fetch_fmhy_entries(_force_refresh: Option<bool>) -> Vec<Value> {
                     if line.starts_with("## ") {
                         section = line.trim_start_matches('#').trim().to_string();
                     } else if let (Some(l_start), Some(l_mid)) = (line.find('['), line.find("](")) {
-                        if let Some(l_end) = line[l_mid + 2..].find(')') {
-                            let title = line[l_start + 1..l_mid].trim();
-                            let link = line[l_mid + 2..l_mid + 2 + l_end].trim();
-                            if link.starts_with("http") && !title.is_empty() {
-                                let starred = line.contains("⭐") || line.contains("🌟");
-                                entries.push(json!({
-                                    "id": format!("fmhy-{}", entries.len()),
-                                    "title": title,
-                                    "url": link,
-                                    "category": cat,
-                                    "section": section,
-                                    "starred": starred,
-                                }));
-                                if entries.len() >= 300 {
-                                    break;
+                        if l_mid > l_start {
+                            if let Some(l_end) = line[l_mid + 2..].find(')') {
+                                let title = line[l_start + 1..l_mid].trim();
+                                let link = line[l_mid + 2..l_mid + 2 + l_end].trim();
+                                if link.starts_with("http") && !title.is_empty() {
+                                    let starred = line.contains("⭐") || line.contains("🌟");
+                                    entries.push(json!({
+                                        "id": format!("fmhy-{}", entries.len()),
+                                        "title": title,
+                                        "url": link,
+                                        "category": cat,
+                                        "section": section,
+                                        "starred": starred,
+                                    }));
+                                    if entries.len() >= 300 {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2317,39 +2342,51 @@ pub fn run() {
             .unwrap_or_else(|| "unknown location".to_string());
         let bt = std::backtrace::Backtrace::force_capture();
         if let Some(dir) = dirs::data_local_dir() {
-            let _ = fs::write(
-                dir.join("quickapps-panic.log"),
-                format!("PANIC: {}\nAT: {}\nBACKTRACE:\n{}\n", msg, loc, bt),
-            );
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("quickapps-panic.log"))
+            {
+                let _ = writeln!(
+                    f,
+                    "=== PANIC {} ===\nMSG: {}\nAT: {}\nBACKTRACE:\n{}\n",
+                    now_ms(),
+                    msg,
+                    loc,
+                    bt
+                );
+            }
         }
     }));
 
+    // Construct and register AppState on the Builder BEFORE any window or IPC exists
+    let pre_data_dir = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("com.quickapps.launcher");
+    let _ = fs::create_dir_all(&pre_data_dir);
+    let pre_config: HashMap<String, Value> = load_json_file(&pre_data_dir.join("config.json"));
+    let pre_oauth_vault: HashMap<String, OAuthTokenRecord> =
+        load_json_file(&pre_data_dir.join("oauth_vault.json"));
+
+    let shared = Arc::new(AppState {
+        clipboard: Mutex::new(Vec::new()),
+        notifications: Mutex::new(Vec::new()),
+        config: Mutex::new(pre_config),
+        oauth_vault: Mutex::new(pre_oauth_vault),
+        data_dir: pre_data_dir,
+        edge_position: Mutex::new("right".to_string()),
+        edge_panel_size: Mutex::new("medium".to_string()),
+        edge_panel_alignment: Mutex::new("center".to_string()),
+        media_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        folder_server_stop: Mutex::new(None),
+    });
+    let shared_for_setup = shared.clone();
+
     tauri::Builder::default()
+        .manage(shared)
         .plugin(tauri_plugin_shell::init())
-        .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("."));
-            let _ = fs::create_dir_all(&data_dir);
-
-            let config: HashMap<String, Value> = load_json_file(&data_dir.join("config.json"));
-            let oauth_vault: HashMap<String, OAuthTokenRecord> =
-                load_json_file(&data_dir.join("oauth_vault.json"));
-
-            let shared = Arc::new(AppState {
-                clipboard: Mutex::new(Vec::new()),
-                notifications: Mutex::new(Vec::new()),
-                config: Mutex::new(config),
-                oauth_vault: Mutex::new(oauth_vault),
-                data_dir,
-                edge_position: Mutex::new("right".to_string()),
-                edge_panel_size: Mutex::new("medium".to_string()),
-                edge_panel_alignment: Mutex::new("center".to_string()),
-                media_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                folder_server_stop: Mutex::new(None),
-            });
-            app.manage(shared.clone());
+        .setup(move |app| {
+            let shared = shared_for_setup.clone();
 
             // Read saved dock layout from config.json before positioning windows
             let (init_pos, init_size, init_align, init_show_notch) = {
