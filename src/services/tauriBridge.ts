@@ -157,22 +157,24 @@ export function initTauriBridge(): void {
     gmailConnectAccount: async (partition?: string, provider?: string) => {
       const st = await invoke('oauth_status', { provider: 'google' });
       if (st?.connected) {
-        return invoke('gmail_fetch_primary', {
+        const res = await invoke('gmail_fetch_primary', {
           account: { id: partition || 'google-main', provider: provider || 'google', email: st.email || 'Google Account', messages: [] },
         });
+        return res?.error ? res : res;
       }
-      return { error: 'Connect Google OAuth in Calendar first, or paste your Google OAuth token in the key drawer.' };
+      return { error: 'Connect Google in Calendar first, or paste a Google OAuth token via the key icon.' };
     },
     gmailFetchPrimary: (account: any) => invoke('gmail_fetch_primary', { account }),
     gmailDisconnectAccount: async () => ({ success: true }),
     driveConnectAccount: async (provider: string, partition?: string) => {
       const st = await invoke('oauth_status', { provider: 'google' });
       if (st?.connected) {
-        return invoke('drive_fetch_files', {
+        const res = await invoke('drive_fetch_files', {
           account: { id: partition || 'gdrive-main', provider: provider || 'gdrive', email: st.email || 'Google Drive', files: [] },
         });
+        return res?.error ? res : res;
       }
-      return { error: 'Connect Google OAuth in Calendar first, or paste your Google OAuth token in the key drawer.' };
+      return { error: 'Connect Google in Calendar first, or paste a Google OAuth token via the key icon.' };
     },
     driveFetchFiles: (account: any) => invoke('drive_fetch_files', { account }),
     driveDisconnectAccount: async () => ({ success: true }),

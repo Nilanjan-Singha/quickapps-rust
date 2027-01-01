@@ -90,7 +90,12 @@ export const DriveExtension: React.FC<ExtensionComponentProps> = ({ onBack }) =>
   const [accounts, setAccounts] = useState<CloudDriveAccountSession[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_DRIVES_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((a) => a && typeof a.email === 'string' && !a.error && a.ok !== false && Array.isArray(a.files));
+        }
+      }
     } catch {
       // ignore
     }
@@ -131,8 +136,11 @@ export const DriveExtension: React.FC<ExtensionComponentProps> = ({ onBack }) =>
   useEffect(() => {
     if (accounts.length === 0 && window.electronAPI?.getStore) {
       void window.electronAPI.getStore(STORAGE_DRIVES_KEY).then((saved: any) => {
-        if (Array.isArray(saved) && saved.length > 0) {
-          setAccounts((prev) => (prev.length === 0 ? saved : prev));
+        if (Array.isArray(saved)) {
+          const valid = saved.filter((a) => a && typeof a.email === 'string' && !a.error && a.ok !== false && Array.isArray(a.files));
+          if (valid.length > 0) {
+            setAccounts((prev) => (prev.length === 0 ? valid : prev));
+          }
         }
       });
     }
@@ -191,8 +199,8 @@ export const DriveExtension: React.FC<ExtensionComponentProps> = ({ onBack }) =>
 
     try {
       const partition = `persist:quickapps-${provider}-${Date.now()}`;
-      const connected = await connectCloudDriveAccount(provider, partition);
-      if (connected) {
+      const connected: any = await connectCloudDriveAccount(provider, partition);
+      if (connected && !connected.error && typeof connected.email === 'string' && Array.isArray(connected.files)) {
         upsertAccount(connected);
         playHapticSound('launch');
         flashStatus(
@@ -201,6 +209,7 @@ export const DriveExtension: React.FC<ExtensionComponentProps> = ({ onBack }) =>
       } else {
         setOauthProvider(provider);
         setShowTokenDrawer(true);
+        if (connected?.error) flashStatus(connected.error);
       }
     } finally {
       setConnectingProvider(null);
@@ -219,20 +228,22 @@ export const DriveExtension: React.FC<ExtensionComponentProps> = ({ onBack }) =>
     playHapticSound('click');
     try {
       const partition = `persist:quickapps-${oauthProvider}-oauth-${Date.now()}`;
-      const synced = await fetchCloudDriveFiles({
+      const synced: any = await fetchCloudDriveFiles({
         partition,
         provider: oauthProvider,
         accessToken: token,
         email,
         name: email.split('@')[0],
       });
-      if (synced) {
+      if (synced && !synced.error && typeof synced.email === 'string' && Array.isArray(synced.files)) {
         upsertAccount(synced);
         setShowTokenDrawer(false);
         setOauthTokenInput('');
         setOauthEmailInput('');
         playHapticSound('launch');
         flashStatus(`Synced ${synced.files.length} files from ${synced.email}`);
+      } else {
+        flashStatus(synced?.error || 'Could not sync Drive. Check token & Drive scope.');
       }
     } finally {
       setIsSyncing(false);

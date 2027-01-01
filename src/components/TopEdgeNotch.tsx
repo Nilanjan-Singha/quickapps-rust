@@ -948,12 +948,10 @@ export const TopEdgeNotch: React.FC<TopEdgeNotchProps> = ({
   }, []);
 
   const notchDims = useMemo(() => {
-    if (!isExpanded) return { width: 380, height: 38 };
-    if (activeSlideId === 'music') return { width: 480, height: 236 };
-    if (activeSlideId === 'glance') return { width: 690, height: 236 };
-    if (activeSlideId === 'notifications') return { width: 560, height: 236 };
-    return { width: 800, height: 236 };
-  }, [isExpanded, activeSlideId]);
+    if (!isExpanded) return { width: 360, height: 38 };
+    // Uniform compact size across all expanded tabs so the notch never jumps
+    return { width: 540, height: 220 };
+  }, [isExpanded]);
 
   // Sync Electron window bounds dynamically per active slide
   useEffect(() => {

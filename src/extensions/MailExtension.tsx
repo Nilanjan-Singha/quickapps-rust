@@ -41,7 +41,12 @@ export const MailExtension: React.FC<ExtensionComponentProps> = ({ onBack }) => 
   const [accounts, setAccounts] = useState<GmailAccountSession[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_ACCOUNTS_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((a) => a && typeof a.email === 'string' && !a.error && a.ok !== false);
+        }
+      }
     } catch {
       // ignore
     }
@@ -87,8 +92,11 @@ export const MailExtension: React.FC<ExtensionComponentProps> = ({ onBack }) => 
   useEffect(() => {
     if (accounts.length === 0 && window.electronAPI?.getStore) {
       void window.electronAPI.getStore(STORAGE_ACCOUNTS_KEY).then((saved: any) => {
-        if (Array.isArray(saved) && saved.length > 0) {
-          setAccounts((prev) => (prev.length === 0 ? saved : prev));
+        if (Array.isArray(saved)) {
+          const valid = saved.filter((a) => a && typeof a.email === 'string' && !a.error && a.ok !== false);
+          if (valid.length > 0) {
+            setAccounts((prev) => (prev.length === 0 ? valid : prev));
+          }
         }
       });
     }
@@ -155,14 +163,15 @@ export const MailExtension: React.FC<ExtensionComponentProps> = ({ onBack }) => 
 
     try {
       const partition = `persist:quickapps-${provider === 'microsoft' ? 'outlook' : 'gmail'}-${Date.now()}`;
-      const connected = await connectGmailAccount(partition, provider);
-      if (connected) {
+      const connected: any = await connectGmailAccount(partition, provider);
+      if (connected && !connected.error && typeof connected.email === 'string') {
         upsertAccount({ ...connected, provider });
         playHapticSound('launch');
         flashStatus(`Connected ${connected.email}`);
       } else {
         setOauthProvider(provider);
         setShowTokenDrawer(true);
+        if (connected?.error) flashStatus(connected.error);
       }
     } finally {
       setConnectingProvider(null);
@@ -181,20 +190,22 @@ export const MailExtension: React.FC<ExtensionComponentProps> = ({ onBack }) => 
     playHapticSound('click');
     try {
       const partition = `persist:quickapps-${oauthProvider}-oauth-${Date.now()}`;
-      const synced = await fetchGmailPrimaryMails({
+      const synced: any = await fetchGmailPrimaryMails({
         partition,
         provider: oauthProvider,
         accessToken: token,
         email,
         name: email.split('@')[0],
       });
-      if (synced) {
+      if (synced && !synced.error && typeof synced.email === 'string') {
         upsertAccount({ ...synced, provider: oauthProvider });
         setShowTokenDrawer(false);
         setOauthTokenInput('');
         setOauthEmailInput('');
         playHapticSound('launch');
         flashStatus(`Connected ${synced.email}`);
+      } else {
+        flashStatus(synced?.error || 'Could not sync inbox. Check token & Gmail scope.');
       }
     } finally {
       setIsSyncing(false);

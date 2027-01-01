@@ -602,30 +602,7 @@ export const XedSidebar: React.FC<XedSidebarProps> = ({
         />
       )}
 
-      {/* Xed Tapered Pill Edge Sensor Indicator with Wave Animation */}
-      {!isCentered && (
-        <div
-          className={`absolute top-0 bottom-0 w-3 cursor-pointer z-50 flex items-center justify-center transition-opacity duration-200
-            ${isRight ? 'left-0 -translate-x-full' : 'right-0 translate-x-full'}
-            ${isOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'}
-          `}
-          onClick={() => onToggleOpen(!isOpen)}
-          title="Click or hover to reveal quickapps"
-        >
-          <div
-            style={{
-              borderRadius: isRight
-                ? '100% 0 0 100% / 24px 0 0 24px'
-                : '0 100% 100% 0 / 0 24px 24px 0',
-            }}
-            className="relative w-[4px] h-28 hover:w-[6px] hover:h-32 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] shadow-[0_0_12px_rgba(139,92,246,0.5)] overflow-hidden bg-black dark:bg-zinc-900 border border-white/20"
-          >
-            {/* Shimmering wave fluid layer */}
-            <div className="absolute inset-0 bg-gradient-to-b from-indigo-500 via-purple-400 to-amber-400 opacity-70" />
-            <div className="absolute inset-x-0 -inset-y-full bg-gradient-to-b from-transparent via-white to-transparent opacity-90 ed-edge-wave-indicator" />
-          </div>
-        </div>
-      )}
+      {/* Native edgebar window handles the glowing hover pill on screen edge */}
 
       <div
         className={`relative flex flex-col w-full h-full overflow-hidden ${

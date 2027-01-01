@@ -138,6 +138,7 @@ fn apply_dwm_borderless(win: &WebviewWindow, rounded: bool) {
             const DWMWCP_DONOTROUND: u32 = 1;
             const DWMWCP_ROUND: u32 = 2;
             const DWMWA_BORDER_COLOR: u32 = 34;
+            const DWMWA_CAPTION_COLOR: u32 = 35;
             const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
             unsafe {
                 let corner_pref = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
@@ -153,53 +154,56 @@ fn apply_dwm_borderless(win: &WebviewWindow, rounded: bool) {
                     &DWMWA_COLOR_NONE,
                     std::mem::size_of::<u32>() as u32,
                 );
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_CAPTION_COLOR,
+                    &DWMWA_COLOR_NONE,
+                    std::mem::size_of::<u32>() as u32,
+                );
             }
         }
     }
 }
 
+/// Uses Tauri's monitor work_area() directly in physical pixels so positioning
+/// adapts accurately to any PC resolution and DPI scale (100%, 125%, 150%, 200%, 4K, ultrawide).
 fn get_work_area(win: &WebviewWindow) -> (i32, i32, i32, i32, f64) {
-    let scale = win
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor().max(1.0))
-        .unwrap_or(1.0);
+    if let Ok(Some(mon)) = win.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let wa = mon.work_area();
+        return (
+            wa.position.x,
+            wa.position.y,
+            (wa.size.width as i32).max(400),
+            (wa.size.height as i32).max(400),
+            scale,
+        );
+    }
     #[cfg(target_os = "windows")]
     {
-        let mut rect = WinRect { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let mut rect = WinRect { left: 0, top: 0, right: 1920, bottom: 1032 };
         unsafe {
             let _ = SystemParametersInfoW(48 /* SPI_GETWORKAREA */, 0, &mut rect, 0);
         }
-        let w = (rect.right - rect.left).max(400);
-        let h = (rect.bottom - rect.top).max(400);
-        return (rect.left, rect.top, w, h, scale);
+        return (rect.left, rect.top, (rect.right - rect.left).max(400), (rect.bottom - rect.top).max(400), 1.0);
     }
     #[cfg(not(target_os = "windows"))]
-    {
-        if let Ok(Some(mon)) = win.primary_monitor() {
-            let wa = mon.work_area();
-            return (wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32, scale);
-        }
-        (0, 0, 1920, 1040, scale)
-    }
+    (0, 0, 1920, 1032, 1.0)
 }
 
 fn position_top_notch(win: &WebviewWindow, logical_width: u32, logical_height: u32) {
-    if let Ok(Some(monitor)) = win.primary_monitor() {
-        let scale = monitor.scale_factor().max(1.0);
-        let size = monitor.size();
-        let pos = monitor.position();
-        let phys_w = (logical_width as f64 * scale).round() as u32;
-        let phys_h = (logical_height as f64 * scale).round() as u32;
-        let x = pos.x + ((size.width as i32 - phys_w as i32) / 2);
-        let y = pos.y;
-        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-        let _ = win.set_always_on_top(true);
-    } else {
-        let _ = win.set_size(LogicalSize::new(logical_width as f64, logical_height as f64));
-    }
+    let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
+    let max_log_w = ((wa_w as f64 / scale) * 0.88).round().max(320.0) as u32;
+    let max_log_h = ((wa_h as f64 / scale) * 0.55).round().max(44.0) as u32;
+    let clamped_w = logical_width.min(max_log_w);
+    let clamped_h = logical_height.min(max_log_h);
+    let phys_w = (clamped_w as f64 * scale).round() as u32;
+    let phys_h = (clamped_h as f64 * scale).round() as u32;
+    let x = wa_x + ((wa_w - phys_w as i32) / 2);
+    let y = wa_y;
+    let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    let _ = win.set_always_on_top(true);
 }
 
 fn position_edge_window(
@@ -210,7 +214,9 @@ fn position_edge_window(
     logical_width: u32,
 ) {
     let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
-    let phys_w = (logical_width as f64 * scale).round().max(200.0) as u32;
+    let max_log_w = ((wa_w as f64 / scale) * 0.40).round().max(220.0) as u32;
+    let clamped_w = logical_width.min(max_log_w);
+    let phys_w = (clamped_w as f64 * scale).round().max(200.0) as u32;
     let ratio = match panel_size {
         "small" => 0.46,
         "large" => 0.94,
@@ -235,15 +241,15 @@ fn position_edge_window(
 fn position_edgebar_window(win: &WebviewWindow, side: &str, panel_align: &str) {
     let (wa_x, wa_y, wa_w, wa_h, scale) = get_work_area(win);
     let phys_w = (16.0 * scale).round().max(12.0) as u32;
-    let phys_h = (140.0 * scale).round().max(100.0) as u32;
+    let phys_h = (132.0 * scale).round().max(96.0) as u32;
     let x = if side == "left" {
         wa_x
     } else {
         wa_x + wa_w - phys_w as i32
     };
     let y = match panel_align {
-        "top" => wa_y + 24,
-        "bottom" => wa_y + wa_h - phys_h as i32 - 24,
+        "top" => wa_y + (24.0 * scale).round() as i32,
+        "bottom" => wa_y + wa_h - phys_h as i32 - (24.0 * scale).round() as i32,
         _ => wa_y + (wa_h - phys_h as i32) / 2,
     };
     let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
@@ -404,9 +410,9 @@ fn set_top_notch_expanded(app: AppHandle, expanded: bool) -> Result<(), String> 
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_clone.get_webview_window("topnotch") {
             if expanded {
-                position_top_notch(&win, 740, 298);
+                position_top_notch(&win, 588, 292);
             } else {
-                position_top_notch(&win, 424, 44);
+                position_top_notch(&win, 408, 44);
             }
             let _ = win.show();
         }
@@ -419,7 +425,7 @@ fn set_top_notch_bounds(app: AppHandle, width: u32, height: u32) -> Result<(), S
     let app_clone = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_clone.get_webview_window("topnotch") {
-            position_top_notch(&win, width.max(380), height.max(38));
+            position_top_notch(&win, width.clamp(360, 600), height.clamp(38, 300));
             let _ = win.show();
         }
     });
@@ -432,7 +438,7 @@ fn set_top_notch_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = app_clone.get_webview_window("topnotch") {
             if visible {
-                position_top_notch(&win, 424, 44);
+                position_top_notch(&win, 408, 44);
                 let _ = win.show();
             } else {
                 let _ = win.hide();
@@ -1286,11 +1292,13 @@ async fn gmail_fetch_primary(
                         let get_hdr = |name: &str| -> String {
                             headers.iter().find(|h| h["name"].as_str() == Some(name)).and_then(|h| h["value"].as_str()).unwrap_or("").to_string()
                         };
+                        let dt = get_hdr("Date");
                         messages.push(json!({
                             "id": id,
                             "subject": get_hdr("Subject"),
                             "from": get_hdr("From"),
-                            "date": get_hdr("Date"),
+                            "date": dt.clone(),
+                            "issuedAt": dt,
                             "snippet": m["snippet"].as_str().unwrap_or(""),
                             "unread": m["labelIds"].as_array().map(|a| a.iter().any(|l| l.as_str() == Some("UNREAD"))).unwrap_or(false),
                         }));
@@ -1299,9 +1307,14 @@ async fn gmail_fetch_primary(
             }
         }
     }
+    let unread_count = messages
+        .iter()
+        .filter(|m| m.get("unread").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count();
     let mut updated = account.clone();
     if let Some(obj) = updated.as_object_mut() {
         obj.insert("messages".to_string(), json!(messages));
+        obj.insert("unreadCount".to_string(), json!(unread_count));
         obj.insert("lastSynced".to_string(), json!(now_ms()));
     }
     Ok(updated)
@@ -1349,18 +1362,25 @@ async fn drive_fetch_files(
                 "pdf"
             } else if mime.contains("document") {
                 "document"
-            } else if mime.starts_with("image/") || mime.starts_with("video/") {
-                "media"
+            } else if mime.starts_with("image/") {
+                "image"
+            } else if mime.starts_with("video/") {
+                "video"
+            } else if mime.contains("zip") || mime.contains("archive") || mime.contains("compressed") {
+                "archive"
             } else {
                 "other"
             };
+            let size_bytes = f["size"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             json!({
                 "id": f["id"],
                 "name": f["name"],
                 "kind": kind,
                 "mimeType": mime,
-                "size": f["size"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
+                "size": size_bytes,
+                "sizeBytes": size_bytes,
                 "modifiedTime": f["modifiedTime"],
+                "modifiedAt": f["modifiedTime"],
                 "webViewLink": f["webViewLink"],
             })
         })
@@ -2402,12 +2422,13 @@ pub fn run() {
             *lock_safe(&shared.edge_panel_size) = init_size.clone();
             *lock_safe(&shared.edge_panel_alignment) = init_align.clone();
 
-            // Position windows safely once (NO SetWindowLongPtrW / SWP_FRAMECHANGED!)
+            // Position windows safely BEFORE showing them so Windows never flashes them at center
             if let Some(notch) = app.get_webview_window("topnotch") {
                 apply_dwm_borderless(&notch, false);
-                position_top_notch(&notch, 424, 44);
+                position_top_notch(&notch, 408, 44);
                 if init_show_notch {
                     let _ = notch.show();
+                    position_top_notch(&notch, 408, 44);
                 }
             }
             if let Some(edge) = app.get_webview_window("edge") {
@@ -2419,21 +2440,68 @@ pub fn run() {
                 apply_dwm_borderless(&edgebar, false);
                 position_edgebar_window(&edgebar, &init_pos, &init_align);
                 let _ = edgebar.show();
+                position_edgebar_window(&edgebar, &init_pos, &init_align);
             }
             if let Some(center) = app.get_webview_window("center") {
                 apply_dwm_borderless(&center, true);
                 let _ = center.set_size(LogicalSize::new(860.0, 690.0));
                 let _ = center.center();
                 let _ = center.show();
+                apply_dwm_borderless(&center, true);
                 let _ = center.set_focus();
                 let center_clone = center.clone();
-                center.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                center.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = center_clone.hide();
                     }
+                    tauri::WindowEvent::Focused(_) => {
+                        apply_dwm_borderless(&center_clone, true);
+                    }
+                    _ => {}
                 });
             }
+
+            // Re-anchor topnotch & edgebar after initial WebView2 layout settles (adapts to any DPI/monitor)
+            let handle_reanchor = app.handle().clone();
+            let shared_reanchor = shared.clone();
+            std::thread::spawn(move || {
+                for delay_ms in [350u64, 1100u64] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    let h = handle_reanchor.clone();
+                    let s = shared_reanchor.clone();
+                    let _ = handle_reanchor.run_on_main_thread(move || {
+                        let side = lock_safe(&s.edge_position).clone();
+                        let align = lock_safe(&s.edge_panel_alignment).clone();
+                        let show_notch = lock_safe(&s.config)
+                            .get("settings")
+                            .and_then(|v| v.get("showTopNotch"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        if show_notch {
+                            if let Some(notch) = h.get_webview_window("topnotch") {
+                                apply_dwm_borderless(&notch, false);
+                                position_top_notch(&notch, 408, 44);
+                                let _ = notch.show();
+                            }
+                        }
+                        let edge_visible = h
+                            .get_webview_window("edge")
+                            .and_then(|w| w.is_visible().ok())
+                            .unwrap_or(false);
+                        if !edge_visible {
+                            if let Some(edgebar) = h.get_webview_window("edgebar") {
+                                apply_dwm_borderless(&edgebar, false);
+                                position_edgebar_window(&edgebar, &side, &align);
+                                let _ = edgebar.show();
+                            }
+                        }
+                        if let Some(center) = h.get_webview_window("center") {
+                            apply_dwm_borderless(&center, true);
+                        }
+                    });
+                }
+            });
 
             // System Tray
             if let (Ok(open_center), Ok(toggle_edge), Ok(toggle_notch), Ok(quit_item)) = (
